@@ -151,30 +151,15 @@ fn handles_are_created_reset_and_destroyed() {
     assert_eq!(microcosm_tile_count(handle), 48);
     assert_eq!(microcosm_cell_count(handle), 4);
     assert_eq!(stats(handle).live_cell_count, 4);
-    assert!(!microcosm_tile_enval_ptr(handle).is_null());
-    assert_eq!(microcosm_lattice_rgba_len(handle), 48 * 4);
+    assert!(!microcosm_tile_field_ptr(handle).is_null());
     assert_eq!(microcosm_cell_point_data_len(handle), 4 * 4);
     assert_eq!(microcosm_cell_rgba_len(handle), 4 * 4);
     assert_eq!(
-        microcosm_set_render_visual_state(
-            handle,
-            0,
-            VISUAL_HAS_SELECTED_CELL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-        ),
+        microcosm_set_render_view(handle, 0, VISUAL_HAS_SELECTED_CELL, 0, 0),
         STATUS_OK
     );
     assert_eq!(
-        microcosm_set_render_visual_state(handle, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1),
+        microcosm_set_render_view(handle, 9, 0, 0, 0),
         STATUS_CONFIG_ERROR
     );
     assert_eq!(microcosm_step_no_stats(handle, 5), STATUS_OK);
@@ -297,6 +282,7 @@ fn inspection_exports_return_their_schemas() {
     assert_eq!(tile["kind"], "tile");
     assert_eq!((tile["x"].as_u64(), tile["y"].as_u64()), (Some(2), Some(3)));
     assert!(tile["enval_landscape_target"].as_f64().is_some());
+    assert!(tile.get("mass_density").is_none());
 
     assert_eq!(microcosm_inspect_cell(handle, 0), STATUS_OK);
     let cell = query_json();

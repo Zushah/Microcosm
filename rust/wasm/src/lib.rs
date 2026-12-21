@@ -3,8 +3,8 @@ use std::sync::{Mutex, OnceLock};
 
 use microcosmcore::{
     CellBodyConfig, CellId, CellMotionConfig, Config, ElementFieldConfig, EnvalLandscapeConfig,
-    EnvalRechargeConfig, GenomePatch, LineageId, Position, RenderBrushPreview, RenderBuffers,
-    RenderDisplayMode, RenderVisualState, SurfaceConfig, VERSION, World, WorldStats,
+    EnvalRechargeConfig, GenomePatch, LineageId, Position, RenderBuffers, RenderDisplayMode,
+    RenderVisualState, SurfaceConfig, VERSION, World, WorldStats,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,9 +24,6 @@ const MAX_CELL_FLUX_LIMIT: usize = 128;
 const MAX_LINEAGE_LIMIT: usize = 512;
 const VISUAL_HAS_SELECTED_LINEAGE: u32 = 1 << 0;
 const VISUAL_HAS_SELECTED_CELL: u32 = 1 << 1;
-const VISUAL_HAS_SELECTED_TILE: u32 = 1 << 2;
-const VISUAL_HAS_HOVER_TILE: u32 = 1 << 3;
-const VISUAL_HAS_BRUSH_PREVIEW: u32 = 1 << 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -358,11 +355,6 @@ impl WasmInstance {
         self.world
             .write_render_buffers_with_visual(&mut self.render_buffers, &self.render_visual_state);
     }
-
-    fn refresh_lattice_rgba(&mut self) {
-        self.render_buffers
-            .refresh_lattice_rgba(&self.render_visual_state);
-    }
 }
 
 #[derive(Default)]
@@ -690,20 +682,12 @@ pub extern "C" fn microcosm_refresh_stats(handle: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn microcosm_set_render_visual_state(
+pub extern "C" fn microcosm_set_render_view(
     handle: u32,
     display_mode: u32,
     flags: u32,
     selected_lineage: u32,
     selected_cell: u32,
-    selected_tile_x: u32,
-    selected_tile_y: u32,
-    hover_tile_x: u32,
-    hover_tile_y: u32,
-    brush_x: u32,
-    brush_y: u32,
-    brush_width: u32,
-    brush_height: u32,
 ) -> u32 {
     let Some(display_mode) = RenderDisplayMode::from_u32(display_mode) else {
         return set_last_error(
@@ -721,20 +705,8 @@ pub extern "C" fn microcosm_set_render_visual_state(
                 selected_lineage: (flags & VISUAL_HAS_SELECTED_LINEAGE != 0)
                     .then_some(selected_lineage),
                 selected_cell: (flags & VISUAL_HAS_SELECTED_CELL != 0).then_some(selected_cell),
-                selected_tile: (flags & VISUAL_HAS_SELECTED_TILE != 0)
-                    .then_some((selected_tile_x, selected_tile_y)),
-                hover_tile: (flags & VISUAL_HAS_HOVER_TILE != 0)
-                    .then_some((hover_tile_x, hover_tile_y)),
-                brush_preview: (flags & VISUAL_HAS_BRUSH_PREVIEW != 0).then_some(
-                    RenderBrushPreview {
-                        x: brush_x,
-                        y: brush_y,
-                        width: brush_width.max(1),
-                        height: brush_height.max(1),
-                    },
-                ),
             };
-            instance.refresh_lattice_rgba();
+            instance.refresh_render_buffers();
             runtime.last_error.clear();
             STATUS_OK
         }
@@ -818,8 +790,7 @@ pub extern "C" fn microcosm_inspect_tile(handle: u32, x: u32, y: u32) -> u32 {
                         "E": info.element_concentrations[4],
                         "F": info.element_concentrations[5]
                     },
-                    "total_element_concentration": info.total_element_concentration,
-                    "mass_density": info.mass_density
+                    "total_element_concentration": info.total_element_concentration
                 }),
             )
         }
@@ -1276,40 +1247,7 @@ macro_rules! ptr_fn {
     };
 }
 
-ptr_fn!(microcosm_tile_enval_ptr, tile_enval, f32);
-ptr_fn!(microcosm_tile_cell_count_ptr, tile_cell_count, u32);
-ptr_fn!(microcosm_tile_mass_density_ptr, tile_mass_density, f32);
-ptr_fn!(microcosm_tile_total_elements_ptr, tile_total_elements, f32);
-ptr_fn!(
-    microcosm_tile_element_concentrations_ptr,
-    tile_element_concentrations,
-    f32
-);
-
-#[unsafe(no_mangle)]
-pub extern "C" fn microcosm_tile_element_concentrations_len(handle: u32) -> u32 {
-    match lock_runtime() {
-        Ok(runtime) => runtime
-            .instance(handle)
-            .map(|instance| {
-                clamp_usize_to_u32(instance.render_buffers.tile_element_concentrations.len())
-            })
-            .unwrap_or(0),
-        Err(_) => 0,
-    }
-}
-ptr_fn!(microcosm_lattice_rgba_ptr, lattice_rgba, f32);
-
-#[unsafe(no_mangle)]
-pub extern "C" fn microcosm_lattice_rgba_len(handle: u32) -> u32 {
-    match lock_runtime() {
-        Ok(runtime) => runtime
-            .instance(handle)
-            .map(|instance| clamp_usize_to_u32(instance.render_buffers.lattice_rgba.len()))
-            .unwrap_or(0),
-        Err(_) => 0,
-    }
-}
+ptr_fn!(microcosm_tile_field_ptr, tile_field, f32);
 
 ptr_fn!(microcosm_cell_id_ptr, cell_id, u32);
 ptr_fn!(microcosm_cell_point_data_ptr, cell_point_data, f32);

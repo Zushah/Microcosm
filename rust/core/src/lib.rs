@@ -31,7 +31,7 @@ pub use genome::{
     GenomePatch, GenomePatchError, LineageId, MAX_CELL_ENZYMES, MIN_CELL_ENZYMES,
 };
 pub use interaction::Contact;
-pub use render_buffers::{RenderBrushPreview, RenderBuffers, RenderDisplayMode, RenderVisualState};
+pub use render_buffers::{RenderBuffers, RenderDisplayMode, RenderVisualState};
 pub use rng::Rng;
 pub use snapshot::{
     SNAPSHOT_EXTENSION, SNAPSHOT_VERSION, SnapshotError, load_from_path, save_to_path,

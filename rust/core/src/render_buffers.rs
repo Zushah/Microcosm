@@ -1,27 +1,16 @@
-const TILE_NEUTRAL_RGB255: [f64; 3] = [246.0, 246.0, 246.0];
-const TILE_ELEMENT_RGB255: [[f64; 3]; 6] = [
-    [66.0, 179.0, 89.0],
-    [65.0, 113.0, 210.0],
-    [45.0, 175.0, 190.0],
-    [217.0, 98.0, 69.0],
-    [216.0, 177.0, 49.0],
-    [166.0, 93.0, 192.0],
-];
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum RenderDisplayMode {
     #[default]
     Enval = 0,
     Occupancy = 1,
-    Mass = 2,
-    TotalElements = 3,
-    ElementA = 4,
-    ElementB = 5,
-    ElementC = 6,
-    ElementD = 7,
-    ElementE = 8,
-    ElementF = 9,
+    TotalElements = 2,
+    ElementA = 3,
+    ElementB = 4,
+    ElementC = 5,
+    ElementD = 6,
+    ElementE = 7,
+    ElementF = 8,
 }
 
 impl RenderDisplayMode {
@@ -29,19 +18,18 @@ impl RenderDisplayMode {
         Some(match value {
             0 => Self::Enval,
             1 => Self::Occupancy,
-            2 => Self::Mass,
-            3 => Self::TotalElements,
-            4 => Self::ElementA,
-            5 => Self::ElementB,
-            6 => Self::ElementC,
-            7 => Self::ElementD,
-            8 => Self::ElementE,
-            9 => Self::ElementF,
+            2 => Self::TotalElements,
+            3 => Self::ElementA,
+            4 => Self::ElementB,
+            5 => Self::ElementC,
+            6 => Self::ElementD,
+            7 => Self::ElementE,
+            8 => Self::ElementF,
             _ => return None,
         })
     }
 
-    fn element_index(self) -> Option<usize> {
+    pub(crate) fn element_index(self) -> Option<usize> {
         match self {
             Self::ElementA => Some(0),
             Self::ElementB => Some(1),
@@ -55,21 +43,10 @@ impl RenderDisplayMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RenderBrushPreview {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderVisualState {
     pub display_mode: RenderDisplayMode,
     pub selected_lineage: Option<u32>,
     pub selected_cell: Option<u32>,
-    pub selected_tile: Option<(u32, u32)>,
-    pub hover_tile: Option<(u32, u32)>,
-    pub brush_preview: Option<RenderBrushPreview>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,14 +57,8 @@ pub struct RenderBuffers {
     pub sim_time_seconds: f64,
     pub render_epoch: u32,
 
-    pub tile_enval: Vec<f32>,
-    pub tile_cell_count: Vec<u32>,
-    pub tile_mass_density: Vec<f32>,
-    pub tile_total_elements: Vec<f32>,
-    /// Packed by tile, then element: `[tile0_A, ..., tile0_F, tile1_A, ...]`.
-    pub tile_element_concentrations: Vec<f32>,
-
-    pub lattice_rgba: Vec<f32>,
+    /// The selected display view's raw value per tile, in tile-index order `x * height + y`.
+    pub tile_field: Vec<f32>,
 
     pub cell_id: Vec<u32>,
     /// Packed glyph positions in scene space: `[x, y, z, _]`.
@@ -109,7 +80,7 @@ pub struct RenderBuffers {
 
 impl RenderBuffers {
     pub fn tile_count(&self) -> usize {
-        self.tile_enval.len()
+        self.tile_field.len()
     }
 
     pub fn cell_count(&self) -> usize {
@@ -122,12 +93,7 @@ impl RenderBuffers {
         self.tick_count = 0;
         self.sim_time_seconds = 0.0;
         self.render_epoch = 0;
-        self.tile_enval.clear();
-        self.tile_cell_count.clear();
-        self.tile_mass_density.clear();
-        self.tile_total_elements.clear();
-        self.tile_element_concentrations.clear();
-        self.lattice_rgba.clear();
+        self.tile_field.clear();
         self.cell_id.clear();
         self.cell_point_data.clear();
         self.cell_rotation_data.clear();
@@ -142,57 +108,7 @@ impl RenderBuffers {
         self.cell_age_seconds.clear();
     }
 
-    pub(crate) fn clear_for_refresh(&mut self) {
-        let lattice_rgba = std::mem::take(&mut self.lattice_rgba);
-        self.clear();
-        self.lattice_rgba = lattice_rgba;
-    }
-
-    pub fn refresh_lattice_rgba(&mut self, visual: &RenderVisualState) {
-        let tile_count = self.tile_count();
-        self.lattice_rgba.resize(tile_count.saturating_mul(4), 0.0);
-        let width = self.width as usize;
-        let height = self.height as usize;
-
-        debug_assert_eq!(tile_count, width.saturating_mul(height));
-        debug_assert_eq!(self.tile_cell_count.len(), tile_count);
-        debug_assert_eq!(self.tile_mass_density.len(), tile_count);
-        debug_assert_eq!(self.tile_total_elements.len(), tile_count);
-        debug_assert_eq!(
-            self.tile_element_concentrations.len(),
-            tile_count.saturating_mul(6)
-        );
-        for x in 0..width {
-            for y in 0..height {
-                let index = x * height + y;
-                if index >= tile_count {
-                    break;
-                }
-                let offset = index * 4;
-                let mut color = self.tile_color(index, visual.display_mode);
-
-                if visual
-                    .brush_preview
-                    .is_some_and(|brush| tile_in_brush(x, y, brush, width, height))
-                {
-                    color[0] = (color[0] * 0.72 + 0.28 * 0.56).min(1.0);
-                    color[1] = (color[1] * 0.72 + 0.28 * 0.26).min(1.0);
-                    color[2] = (color[2] * 0.72 + 0.28 * 0.82).min(1.0);
-                }
-                if visual.hover_tile == Some((x as u32, y as u32)) {
-                    color[0] = (color[0] * 0.65 + 0.35).min(1.0);
-                    color[1] = (color[1] * 0.65 + 0.35).min(1.0);
-                    color[2] = (color[2] * 0.65 + 0.35).min(1.0);
-                }
-                if visual.selected_tile == Some((x as u32, y as u32)) {
-                    color[0] = (color[0] * 0.35 + 0.65).min(1.0);
-                    color[1] = (color[1] * 0.35 + 0.55).min(1.0);
-                    color[2] = (color[2] * 0.35 + 0.10).min(1.0);
-                }
-                self.lattice_rgba[offset..offset + 4].copy_from_slice(&color);
-            }
-        }
-
+    pub fn refresh_cell_rgba(&mut self, visual: &RenderVisualState) {
         self.cell_rgba.clear();
         self.cell_rgba.reserve(self.cell_count().saturating_mul(4));
         debug_assert_eq!(self.cell_lineage.len(), self.cell_count());
@@ -220,66 +136,6 @@ impl RenderBuffers {
             ]);
         }
     }
-
-    fn tile_color(&self, index: usize, mode: RenderDisplayMode) -> [f32; 4] {
-        let rgb = match mode {
-            RenderDisplayMode::Enval => enval_rgb01(self.tile_enval[index]),
-            RenderDisplayMode::Occupancy => blend_rgb01(
-                [46.0, 57.0, 72.0],
-                1.0 - (-(self.tile_cell_count[index] as f64)).exp(),
-            ),
-            RenderDisplayMode::Mass => blend_rgb01(
-                [86.0, 154.0, 112.0],
-                1.0 - (-(self.tile_mass_density[index] as f64) * 0.08).exp(),
-            ),
-            RenderDisplayMode::TotalElements => blend_rgb01(
-                [69.0, 139.0, 186.0],
-                1.0 - (-(self.tile_total_elements[index] as f64) * 0.20).exp(),
-            ),
-            element_mode => {
-                let element = element_mode.element_index().unwrap_or(0);
-                let concentration = self.tile_element_concentrations[index * 6 + element] as f64;
-                blend_rgb01(
-                    TILE_ELEMENT_RGB255[element],
-                    1.0 - (-concentration.max(0.0)).exp(),
-                )
-            }
-        };
-        [rgb[0], rgb[1], rgb[2], 1.0]
-    }
-}
-
-fn blend_rgb01(target: [f64; 3], intensity: f64) -> [f32; 3] {
-    let t = intensity.clamp(0.0, 1.0);
-    [
-        ((TILE_NEUTRAL_RGB255[0] + (target[0] - TILE_NEUTRAL_RGB255[0]) * t) / 255.0) as f32,
-        ((TILE_NEUTRAL_RGB255[1] + (target[1] - TILE_NEUTRAL_RGB255[1]) * t) / 255.0) as f32,
-        ((TILE_NEUTRAL_RGB255[2] + (target[2] - TILE_NEUTRAL_RGB255[2]) * t) / 255.0) as f32,
-    ]
-}
-
-fn enval_rgb01(value: f32) -> [f32; 3] {
-    let value = if value.is_finite() { value as f64 } else { 0.0 };
-    let mapped = (value * 1.25).atan() / (std::f64::consts::PI * 0.5);
-    let magnitude = mapped.abs().min(1.0);
-    let rgb = if mapped >= 0.0 {
-        [
-            (246.0 - 10.0 * magnitude).floor(),
-            (246.0 - 92.0 * magnitude).floor(),
-            (246.0 - 205.0 * magnitude).floor(),
-        ]
-    } else {
-        [
-            (246.0 - 205.0 * magnitude).floor(),
-            (246.0 - 118.0 * magnitude).floor(),
-            (246.0 - 10.0 * magnitude).floor(),
-        ]
-    };
-    [
-        (rgb[0] / 255.0) as f32,
-        (rgb[1] / 255.0) as f32,
-        (rgb[2] / 255.0) as f32,
-    ]
 }
 
 fn lineage_rgb01(lineage_id: u32) -> [f32; 3] {
@@ -311,37 +167,6 @@ fn hsl_to_rgb01(hue_degrees: f64, saturation: f64, lightness: f64) -> [f32; 3] {
         ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as f32 / 255.0,
         ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as f32 / 255.0,
     ]
-}
-
-fn tile_in_brush(
-    x: usize,
-    y: usize,
-    brush: RenderBrushPreview,
-    width: usize,
-    height: usize,
-) -> bool {
-    if width == 0 || height == 0 {
-        return false;
-    }
-    let brush_width = (brush.width as usize).clamp(1, width);
-    let brush_height = (brush.height as usize).clamp(1, height);
-    let start_x = brush.x as i64 - (brush_width / 2) as i64;
-    let start_y = brush.y as i64 - (brush_height / 2) as i64;
-    axis_in_wrapped_span(x, start_x, brush_width, width)
-        && axis_in_wrapped_span(y, start_y, brush_height, height)
-}
-
-fn axis_in_wrapped_span(value: usize, start: i64, span: usize, size: usize) -> bool {
-    if span >= size {
-        return true;
-    }
-    let normalized = start.rem_euclid(size as i64) as usize;
-    let end = normalized + span;
-    if end <= size {
-        value >= normalized && value < end
-    } else {
-        value >= normalized || value < end - size
-    }
 }
 
 fn srgb_to_linear(value: f32) -> f32 {

@@ -3,7 +3,6 @@ import { MICROCOSM_DISPLAY_MODES } from "./render.js";
 const DISPLAY_LABELS = Object.freeze({
     enval: "Enval",
     occupancy: "Occupancy",
-    mass: "Mass",
     "total-elements": "Total elements",
     "element-a": "Element A concentration",
     "element-b": "Element B concentration",
@@ -36,10 +35,12 @@ const ANALYSIS_QUANTITIES = Object.freeze({
     enzymes: { label: "Enzyme count", view: "cellEnzymeCount" },
     generation: { label: "Generation", view: "cellGeneration" }
 });
+const ANALYSIS_PALETTE = "okabeito";
+const ANALYSIS_HISTOGRAM_PALETTE_INDEX = 5;
 const ANALYSIS_SERIES = Object.freeze([
-    { label: "Live cells", key: "live_cell_count", color: "#111111" },
-    { label: "Exposed cells", key: "exposed_cell_count", color: "#d1495b" },
-    { label: "Mixed-polarity cells", key: "mixed_polarity_cells", color: "#2e86ab" }
+    { label: "Live cells", key: "live_cell_count", paletteIndex: 0 },
+    { label: "Exposed cells", key: "exposed_cell_count", paletteIndex: 1 },
+    { label: "Mixed-polarity cells", key: "mixed_polarity_cells", paletteIndex: 2 }
 ]);
 const ANALYSIS_PLOT_LEFT = 58;
 const ANALYSIS_PLOT_RIGHT = 12;
@@ -499,15 +500,16 @@ export class MicrocosmGUI {
         });
         let legendX = ANALYSIS_PLOT_LEFT;
         ANALYSIS_SERIES.forEach((series, seriesIndex) => {
+            const color = Chalkboard.plot.colorpalette(ANALYSIS_PALETTE, series.paletteIndex);
             Chalkboard.plot.scatterplot(xs, ordered.map((sample) => sample.values[seriesIndex]), {
                 context,
                 x: ANALYSIS_PLOT_LEFT,
                 y: ANALYSIS_HISTORY_TOP + ANALYSIS_HISTORY_HEIGHT,
                 size: unitsPerPixel * 100,
-                fillStyle: series.color,
+                fillStyle: color,
                 lineWidth: 1.5
             });
-            context.fillStyle = series.color;
+            context.fillStyle = color;
             context.textAlign = "left";
             context.fillText(series.label, legendX, 14);
             legendX += context.measureText(series.label).width + 18;
@@ -531,22 +533,17 @@ export class MicrocosmGUI {
         const valueAtPercentile = (percent) => sorted[Math.round(percent / 100 * (sorted.length - 1))];
         const low = valueAtPercentile(ANALYSIS_LOW_PERCENTILE);
         const high = Math.max(valueAtPercentile(ANALYSIS_HIGH_PERCENTILE), low + Number.EPSILON + Math.abs(low) * 1.0e-6);
-        const binWidth = (high - low) / ANALYSIS_BINS;
-        const counts = new Array(ANALYSIS_BINS).fill(0);
-        for (const value of values) {
-            if (value < low || value > high) continue;
-            counts[Math.min(ANALYSIS_BINS - 1, Math.floor((value - low) / binWidth))]++;
-        }
+        const positions = values.map((value) => (value - low) / (high - low) * plotWidth);
+        const edges = Array.from({ length: ANALYSIS_BINS + 1 }, (_, index) => index / ANALYSIS_BINS * plotWidth);
+        const counts = Array.from({ length: ANALYSIS_BINS }, (_, index) => Chalkboard.stat.ineq(positions, edges[index], edges[index + 1], index === 0, true).length);
         const peak = Math.max(1, ...counts);
         const unitsPerPixel = peak / plotHeight;
-        const toPlot = (value) => (value - low) / (high - low) * plotWidth * unitsPerPixel;
-        const edges = Array.from({ length: ANALYSIS_BINS + 1 }, (_, index) => index / ANALYSIS_BINS * plotWidth * unitsPerPixel);
-        Chalkboard.plot.barplot(values.map(toPlot), edges, {
+        Chalkboard.plot.barplot(positions.map((position) => position * unitsPerPixel), edges.map((edge) => edge * unitsPerPixel), {
             context,
             x: ANALYSIS_PLOT_LEFT,
             y: top + plotHeight,
             size: unitsPerPixel * 100,
-            fillStyle: "#2e86ab",
+            fillStyle: Chalkboard.plot.colorpalette(ANALYSIS_PALETTE, ANALYSIS_HISTOGRAM_PALETTE_INDEX),
             strokeStyle: "#ffffff",
             lineWidth: 1
         });
@@ -726,8 +723,7 @@ export class MicrocosmGUI {
                 ["Enval", tile.enval],
                 ["Enval landscape target", tile.enval_landscape_target ?? "—"],
                 ["Cell centers", tile.cell_center_count],
-                ["Total elements", tile.total_element_concentration],
-                ["Mass density", tile.mass_density]
+                ["Total elements", tile.total_element_concentration]
             ]) : payloadMessage("Move over the canvas to probe a tile.");
         }
         if (this.elements.tileInspector) {
@@ -739,7 +735,6 @@ export class MicrocosmGUI {
                 ["Enval landscape target", tile.enval_landscape_target ?? "—"],
                 ["Cell center count", tile.cell_center_count],
                 ["Total elements", tile.total_element_concentration],
-                ["Mass density", tile.mass_density],
                 ["Concentrations", elementCountsText(tile.element_concentrations)]
             ]) : payloadMessage("Left-click a tile to select it.");
         }
@@ -983,11 +978,7 @@ export class MicrocosmGUI {
     updateSamples(runtime) {
         if (!this.elements.samples) return;
         this.elements.samples.innerHTML = `
-            <div><strong>tileEnval[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileEnval && runtime.views.tileEnval.array()))}</div>
-            <div><strong>tileCellCount[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileCellCount && runtime.views.tileCellCount.array()))}</div>
-            <div><strong>tileTotalElements[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileTotalElements && runtime.views.tileTotalElements.array()))}</div>
-            <div><strong>tileElementConcentrations[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileElementConcentrations && runtime.views.tileElementConcentrations.array()))}</div>
-            <div><strong>latticeRgba[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.latticeRgba && runtime.views.latticeRgba.array()))}</div>
+            <div><strong>tileField[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileField && runtime.views.tileField.array()))}</div>
             <div><strong>cellId[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellId && runtime.views.cellId.array()))}</div>
             <div><strong>cellPointData[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellPointData && runtime.views.cellPointData.array()))}</div>
             <div><strong>cellRotationData[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellRotationData && runtime.views.cellRotationData.array()))}</div>

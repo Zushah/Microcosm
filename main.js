@@ -1,4 +1,4 @@
-import { WasmGPU } from "https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.10.0/release/WasmGPU.min.js";
+import { WasmGPU } from "https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.11.0/release/WasmGPU.min.js";
 import { MicrocosmRuntime } from "./wasmgpu/runtime.js";
 import { MicrocosmRenderer } from "./wasmgpu/render.js";
 import { MicrocosmGUI } from "./wasmgpu/gui.js";

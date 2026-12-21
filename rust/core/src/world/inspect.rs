@@ -17,7 +17,6 @@ pub struct TileInspection {
     pub cell_center_count: u32,
     pub element_concentrations: [f32; ELEMENT_COUNT],
     pub total_element_concentration: f32,
-    pub mass_density: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -165,7 +164,6 @@ impl World {
             cell_center_count: self.tile_cell_counts[tile_id.index()],
             element_concentrations: *amounts.as_array(),
             total_element_concentration: amounts.total() as f32,
-            mass_density: amounts.mass() as f32,
         })
     }
 

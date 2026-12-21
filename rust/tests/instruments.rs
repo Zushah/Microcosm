@@ -4,7 +4,8 @@ use common::*;
 use microcosmcore::snapshot::{self, SnapshotError};
 use microcosmcore::{
     Config, ELEMENT_ORDER, ENZYME_GENE_NAMES, Element, ElementAmounts, Enzyme, GENOME_GENE_NAMES,
-    Position, RenderBuffers, SNAPSHOT_VERSION, TileId, World, load_from_path, save_to_path,
+    Position, RenderBuffers, RenderDisplayMode, RenderVisualState, SNAPSHOT_VERSION, TileId, World,
+    load_from_path, save_to_path,
 };
 
 const GOLDEN_FINGERPRINT: &str = "893a85bdd472ea31";
@@ -109,6 +110,51 @@ fn observing_never_changes_the_trajectory() {
         snapshot::to_bytes(&plain).unwrap(),
         snapshot::to_bytes(&observed).unwrap()
     );
+}
+
+#[test]
+fn the_tile_field_is_the_worlds_own_values() {
+    let mut world = founded_world("tile-field", 24, 18, 10);
+    world.step_many(50);
+    assert!(world.cell_count() > 0);
+    let mut buffers = RenderBuffers::default();
+    for mode in 0..=8 {
+        let display_mode = RenderDisplayMode::from_u32(mode).unwrap();
+        let visual = RenderVisualState {
+            display_mode,
+            ..RenderVisualState::default()
+        };
+        world.write_render_buffers_with_visual(&mut buffers, &visual);
+        assert_eq!(
+            buffers.tile_field.len(),
+            world.tile_count(),
+            "{display_mode:?}"
+        );
+        for (index, value) in buffers.tile_field.iter().enumerate() {
+            let tile = world.inspect_tile(TileId(index)).unwrap();
+            assert_eq!(tile.x * world.height() + tile.y, index);
+            let expected = match display_mode {
+                RenderDisplayMode::Enval => tile.enval,
+                RenderDisplayMode::Occupancy => tile.cell_center_count as f32,
+                RenderDisplayMode::TotalElements => tile.total_element_concentration,
+                RenderDisplayMode::ElementA => tile.element_concentrations[0],
+                RenderDisplayMode::ElementB => tile.element_concentrations[1],
+                RenderDisplayMode::ElementC => tile.element_concentrations[2],
+                RenderDisplayMode::ElementD => tile.element_concentrations[3],
+                RenderDisplayMode::ElementE => tile.element_concentrations[4],
+                RenderDisplayMode::ElementF => tile.element_concentrations[5],
+            };
+            assert_eq!(
+                value.to_bits(),
+                expected.to_bits(),
+                "{display_mode:?} at tile {index}: {value} != {expected}"
+            );
+        }
+        if display_mode == RenderDisplayMode::Occupancy {
+            assert!(buffers.tile_field.iter().any(|&count| count > 0.0));
+        }
+    }
+    assert_eq!(RenderDisplayMode::from_u32(9), None);
 }
 
 #[test]

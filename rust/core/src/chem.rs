@@ -53,39 +53,32 @@ impl fmt::Display for Element {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElementProperties {
-    pub mass: f32,
     pub polarity: f32,
     pub energy: f32,
 }
 
 pub const ELEMENT_PROPERTIES: [ElementProperties; ELEMENT_COUNT] = [
     ElementProperties {
-        mass: 1.0,
         polarity: 0.9,
         energy: 0.5,
     },
     ElementProperties {
-        mass: 1.2,
         polarity: 0.4,
         energy: 1.0,
     },
     ElementProperties {
-        mass: 1.4,
         polarity: 0.2,
         energy: 0.9,
     },
     ElementProperties {
-        mass: 1.8,
         polarity: 0.1,
         energy: 4.0,
     },
     ElementProperties {
-        mass: 0.8,
         polarity: 1.0,
         energy: 3.0,
     },
     ElementProperties {
-        mass: 1.0,
         polarity: 0.6,
         energy: -0.2,
     },
@@ -149,13 +142,6 @@ impl ElementAmounts {
             .iter()
             .zip(&ELEMENT_ENERGIES)
             .map(|(amount, energy)| f64::from(*amount) * *energy)
-            .sum()
-    }
-
-    pub fn mass(&self) -> f64 {
-        ELEMENT_ORDER
-            .iter()
-            .map(|element| f64::from(self.get(*element)) * f64::from(element.properties().mass))
             .sum()
     }
 

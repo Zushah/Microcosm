@@ -3,7 +3,7 @@ use super::fields::sample_smoothed_enval;
 use crate::cell::Cell;
 use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER};
 use crate::genome::MAX_CELL_ENZYMES;
-use crate::render_buffers::{RenderBuffers, RenderVisualState};
+use crate::render_buffers::{RenderBuffers, RenderDisplayMode, RenderVisualState};
 use crate::stats::{
     ENZYME_COUNT_HISTOGRAM_LEN, EXPOSED_CELL_THRESHOLD, MIXED_POLARITY_THRESHOLD, WorldStats,
     renewable_coverage,
@@ -338,20 +338,14 @@ impl World {
         buffers: &mut RenderBuffers,
         visual: &RenderVisualState,
     ) {
-        buffers.clear_for_refresh();
+        buffers.clear();
         buffers.width = self.width.min(u32::MAX as usize) as u32;
         buffers.height = self.height.min(u32::MAX as usize) as u32;
         buffers.tick_count = self.tick_count;
         buffers.sim_time_seconds = self.sim_time_seconds;
         buffers.render_epoch = (self.tick_count & u64::from(u32::MAX)) as u32;
 
-        buffers.tile_enval.reserve(self.tile_count);
-        buffers.tile_cell_count.reserve(self.tile_count);
-        buffers.tile_mass_density.reserve(self.tile_count);
-        buffers.tile_total_elements.reserve(self.tile_count);
-        buffers
-            .tile_element_concentrations
-            .reserve(self.tile_count.saturating_mul(ELEMENT_COUNT));
+        buffers.tile_field.reserve(self.tile_count);
         buffers.cell_id.reserve(self.cells.len());
         buffers
             .cell_point_data
@@ -373,18 +367,25 @@ impl World {
         buffers.cell_generation.reserve(self.cells.len());
         buffers.cell_age_seconds.reserve(self.cells.len());
 
-        buffers.tile_enval.extend_from_slice(&self.enval);
-
-        buffers
-            .tile_cell_count
-            .extend_from_slice(&self.tile_cell_counts);
-
-        for amounts in &self.element_fields[..self.tile_count] {
-            buffers.tile_mass_density.push(amounts.mass() as f32);
-            buffers.tile_total_elements.push(amounts.total() as f32);
-            buffers
-                .tile_element_concentrations
-                .extend_from_slice(amounts.as_array());
+        let fields = &self.element_fields[..self.tile_count];
+        match visual.display_mode {
+            RenderDisplayMode::Enval => buffers
+                .tile_field
+                .extend_from_slice(&self.enval[..self.tile_count]),
+            RenderDisplayMode::Occupancy => buffers.tile_field.extend(
+                self.tile_cell_counts[..self.tile_count]
+                    .iter()
+                    .map(|&count| count as f32),
+            ),
+            RenderDisplayMode::TotalElements => buffers
+                .tile_field
+                .extend(fields.iter().map(|amounts| amounts.total() as f32)),
+            element_mode => {
+                let element = element_mode.element_index().unwrap_or(0);
+                buffers
+                    .tile_field
+                    .extend(fields.iter().map(|amounts| amounts.as_array()[element]));
+            }
         }
 
         for cell in self.cells.iter() {
@@ -420,7 +421,7 @@ impl World {
                 .cell_age_seconds
                 .push((self.sim_time_seconds - cell.birth_sim_time).max(0.0) as f32);
         }
-        buffers.refresh_lattice_rgba(visual);
+        buffers.refresh_cell_rgba(visual);
     }
 }
 

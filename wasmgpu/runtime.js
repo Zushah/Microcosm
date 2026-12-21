@@ -1,4 +1,5 @@
 import { createMicrocosmBridge, REQUIRED_MICROCOSM_EXPORTS } from "./bridge.js";
+import { TILE_VIEW_KEYS } from "./colors.js";
 
 const STATUS = Object.freeze({
     OK: 0,
@@ -20,15 +21,7 @@ const STATUS_LABELS = Object.freeze({
     [STATUS.ALLOC_ERROR]: "allocation error"
 });
 
-const TILE_VIEW_DEFINITIONS = Object.freeze([
-    { key: "tileEnval", ptr: "microcosm_tile_enval_ptr", length: "microcosm_tile_count", dtype: "f32", name: "microcosm.tile_enval" },
-    { key: "tileCellCount", ptr: "microcosm_tile_cell_count_ptr", length: "microcosm_tile_count", dtype: "u32", name: "microcosm.tile_cell_count" },
-    { key: "tileMassDensity", ptr: "microcosm_tile_mass_density_ptr", length: "microcosm_tile_count", dtype: "f32", name: "microcosm.tile_mass_density" },
-    { key: "tileTotalElements", ptr: "microcosm_tile_total_elements_ptr", length: "microcosm_tile_count", dtype: "f32", name: "microcosm.tile_total_elements" },
-    { key: "tileElementConcentrations", ptr: "microcosm_tile_element_concentrations_ptr", length: "microcosm_tile_element_concentrations_len", dtype: "f32", name: "microcosm.tile_element_concentrations" }
-]);
-
-const LATTICE_VIEW_DEFINITION = Object.freeze({ key: "latticeRgba", ptr: "microcosm_lattice_rgba_ptr", length: "microcosm_lattice_rgba_len", dtype: "f32", name: "microcosm.lattice_rgba" });
+const TILE_VIEW_DEFINITION = Object.freeze({ key: "tileField", ptr: "microcosm_tile_field_ptr", length: "microcosm_tile_count", dtype: "f32", name: "microcosm.tile_field" });
 
 const CELL_VIEW_DEFINITIONS = Object.freeze([
     { key: "cellId", ptr: "microcosm_cell_id_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_id" },
@@ -45,22 +38,13 @@ const CELL_VIEW_DEFINITIONS = Object.freeze([
     { key: "cellAgeSeconds", ptr: "microcosm_cell_age_seconds_ptr", length: "microcosm_cell_count", dtype: "f32", name: "microcosm.cell_age_seconds" }
 ]);
 
-const VIEW_DEFINITIONS = Object.freeze([...TILE_VIEW_DEFINITIONS, LATTICE_VIEW_DEFINITION, ...CELL_VIEW_DEFINITIONS]);
+const VIEW_DEFINITIONS = Object.freeze([TILE_VIEW_DEFINITION, ...CELL_VIEW_DEFINITIONS]);
 
-const DISPLAY_MODE_IDS = Object.freeze({
-    enval: 0,
-    occupancy: 1,
-    mass: 2,
-    "total-elements": 3,
-    "element-a": 4,
-    "element-b": 5,
-    "element-c": 6,
-    "element-d": 7,
-    "element-e": 8,
-    "element-f": 9
-});
+const PACKED_CELL_VIEW_KEYS = new Set(["cellPointData", "cellRotationData", "cellScaleData", "cellRgba"]);
 
-const VISUAL_FLAGS = Object.freeze({ selectedLineage: 1 << 0, selectedCell: 1 << 1, selectedTile: 1 << 2, hoverTile: 1 << 3, brushPreview: 1 << 4 });
+const DISPLAY_MODE_IDS = Object.freeze(Object.fromEntries(TILE_VIEW_KEYS.map((key, index) => [key, index])));
+
+const VISUAL_FLAGS = Object.freeze({ selectedLineage: 1 << 0, selectedCell: 1 << 1 });
 
 const DEFAULT_CELL_FLUX_LIMIT = 32;
 const DEFAULT_LINEAGE_LIMIT = 64;
@@ -334,39 +318,19 @@ export class MicrocosmRuntime {
         return this._stats;
     }
 
-    setRenderVisualState(state = {}) {
+    setRenderView(state = {}) {
         this.assertReady();
         const displayMode = Object.prototype.hasOwnProperty.call(DISPLAY_MODE_IDS, state.displayMode) ? DISPLAY_MODE_IDS[state.displayMode] : DISPLAY_MODE_IDS.enval;
         const selectedLineage = state.selectedLineageId == null ? null : Number(state.selectedLineageId) >>> 0;
         const selectedCell = state.selectedCellId == null ? null : Number(state.selectedCellId) >>> 0;
-        const selectedTile = state.selectedTile || null;
-        const hoverTile = state.hoverTile || null;
-        const brush = state.brushPreview || null;
         let flags = 0;
         if (selectedLineage !== null) flags |= VISUAL_FLAGS.selectedLineage;
         if (selectedCell !== null) flags |= VISUAL_FLAGS.selectedCell;
-        if (selectedTile) flags |= VISUAL_FLAGS.selectedTile;
-        if (hoverTile) flags |= VISUAL_FLAGS.hoverTile;
-        if (brush) flags |= VISUAL_FLAGS.brushPreview;
-        const status = readUintStatus(this._functions.setRenderVisualState(
-            this._handle,
-            displayMode,
-            flags,
-            selectedLineage ?? 0,
-            selectedCell ?? 0,
-            selectedTile ? Number(selectedTile.x) >>> 0 : 0,
-            selectedTile ? Number(selectedTile.y) >>> 0 : 0,
-            hoverTile ? Number(hoverTile.x) >>> 0 : 0,
-            hoverTile ? Number(hoverTile.y) >>> 0 : 0,
-            brush ? Number(brush.x) >>> 0 : 0,
-            brush ? Number(brush.y) >>> 0 : 0,
-            brush ? Math.max(1, Number(brush.width) | 0) >>> 0 : 1,
-            brush ? Math.max(1, Number(brush.height) | 0) >>> 0 : 1
-        ));
-        this.assertStatus(status, "microcosm_set_render_visual_state");
-        this._views.latticeRgba?.refresh();
+        const status = readUintStatus(this._functions.setRenderView(this._handle, displayMode, flags, selectedLineage ?? 0, selectedCell ?? 0));
+        this.assertStatus(status, "microcosm_set_render_view");
+        this._views.tileField?.refresh();
         this._views.cellRgba?.refresh();
-        return this._views.latticeRgba;
+        return this._views.tileField;
     }
 
     refreshViews() {
@@ -540,15 +504,11 @@ export class MicrocosmRuntime {
     viewDiagnostics() {
         const expectedTileCount = this.tileCount, expectedCellCount = this.cellCount;
         return VIEW_DEFINITIONS.map((definition) => {
-            const expectedLength = definition.key === "latticeRgba"
-                ? expectedTileCount * 4
-                : definition.key === "tileElementConcentrations"
-                    ? expectedTileCount * 6
-                    : definition.key === "cellPointData" || definition.key === "cellRotationData" || definition.key === "cellScaleData" || definition.key === "cellRgba"
-                        ? expectedCellCount * 4
-                    : definition.length === "microcosm_tile_count"
-                        ? expectedTileCount
-                        : expectedCellCount;
+            const expectedLength = definition.length === "microcosm_tile_count"
+                ? expectedTileCount
+                : PACKED_CELL_VIEW_KEYS.has(definition.key)
+                    ? expectedCellCount * 4
+                    : expectedCellCount;
             return ({
                 key: definition.key,
                 name: definition.name,
@@ -580,7 +540,7 @@ export class MicrocosmRuntime {
             stepNoStats: get("microcosm_step_no_stats"),
             refreshRenderBuffers: get("microcosm_refresh_render_buffers"),
             refreshStats: get("microcosm_refresh_stats"),
-            setRenderVisualState: get("microcosm_set_render_visual_state"),
+            setRenderView: get("microcosm_set_render_view"),
             statsPtr: get("microcosm_stats_ptr"),
             tileCount: get("microcosm_tile_count"),
             cellCount: get("microcosm_cell_count"),

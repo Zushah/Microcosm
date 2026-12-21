@@ -1,10 +1,14 @@
-const TILE_DISPLAY_MODES = Object.freeze(["enval", "occupancy", "mass", "total-elements", "element-a", "element-b", "element-c", "element-d", "element-e", "element-f"]);
+import { TILE_VIEWS, TILE_VIEW_KEYS, HIGHLIGHTS, buildTileColorTable } from "./colors.js";
+
+const TILE_VIEWS_BY_KEY = Object.freeze(Object.fromEntries(TILE_VIEWS.map((view) => [view.key, view])));
 
 const sameTile = (a, b) => a === b || Boolean(a && b && a.x === b.x && a.y === b.y);
 
 const sameBrush = (a, b) => a === b || Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 
-export const MICROCOSM_DISPLAY_MODES = TILE_DISPLAY_MODES;
+const wrapIndex = (value, size) => ((value % size) + size) % size;
+
+export const MICROCOSM_DISPLAY_MODES = TILE_VIEW_KEYS;
 
 export class MicrocosmRenderer {
     static async create(options = {}) {
@@ -32,19 +36,22 @@ export class MicrocosmRenderer {
         this._controls = null;
         this._lattice = null;
         this._latticeDataView = null;
+        this._colormaps = null;
+        this._highlights = [];
         this._cells = null;
         this._cellPointDataView = null;
         this._cellRotationDataView = null;
         this._cellScaleDataView = null;
         this._cellRgbaView = null;
-        this._displayMode = options.displayMode || "enval";
+        this._displayMode = TILE_VIEW_KEYS.includes(options.displayMode) ? options.displayMode : "enval";
         this._selectedLineage = null;
         this._selectedTile = null;
         this._selectedCellId = null;
         this._hoverTile = null;
         this._brushPreview = null;
         this._pausedVisualState = false;
-        this._visualStateDirty = true;
+        this._viewDirty = true;
+        this._highlightsDirty = true;
         this._width = 0;
         this._height = 0;
         this._tileCount = 0;
@@ -97,41 +104,45 @@ export class MicrocosmRenderer {
             maxZoom: 75,
             mouseButtons: { pan: 0, zoom: 1, rotate: -1 }
         });
+        this._colormaps = Object.freeze(Object.fromEntries(TILE_VIEWS.map((view) => [
+            view.key,
+            this._wgpu.color.map.fromPalette(buildTileColorTable(view), { filter: "linear", colorSpace: "srgb" })
+        ])));
     }
 
     setDisplayMode(mode) {
-        if (!TILE_DISPLAY_MODES.includes(mode)) throw new Error(`Unsupported Microcosm display mode: ${mode}`);
+        if (!TILE_VIEW_KEYS.includes(mode)) throw new Error(`Unsupported Microcosm display mode: ${mode}`);
         if (mode === this._displayMode) return;
         this._displayMode = mode;
-        this._visualStateDirty = true;
+        this._viewDirty = true;
     }
 
     setSelectedLineage(lineageId) {
         const next = lineageId == null ? null : Number(lineageId) >>> 0;
         if (next === this._selectedLineage) return;
         this._selectedLineage = next;
-        this._visualStateDirty = true;
+        this._viewDirty = true;
     }
 
     setSelectedTile(tile) {
         const next = tile ? { x: Number(tile.x) | 0, y: Number(tile.y) | 0 } : null;
         if (sameTile(next, this._selectedTile)) return;
         this._selectedTile = next;
-        this._visualStateDirty = true;
+        this._highlightsDirty = true;
     }
 
     setSelectedCell(cellId) {
         const next = cellId == null ? null : Number(cellId) >>> 0;
         if (next === this._selectedCellId) return;
         this._selectedCellId = next;
-        this._visualStateDirty = true;
+        this._viewDirty = true;
     }
 
     setHoverTile(tile) {
         const next = tile ? { x: Number(tile.x) | 0, y: Number(tile.y) | 0 } : null;
         if (sameTile(next, this._hoverTile)) return;
         this._hoverTile = next;
-        this._visualStateDirty = true;
+        this._highlightsDirty = true;
     }
 
     setBrushPreview(preview) {
@@ -143,7 +154,7 @@ export class MicrocosmRenderer {
         } : null;
         if (sameBrush(next, this._brushPreview)) return;
         this._brushPreview = next;
-        this._visualStateDirty = true;
+        this._highlightsDirty = true;
     }
 
     setInteractionState(state = {}) {
@@ -225,7 +236,11 @@ export class MicrocosmRenderer {
 
     setPausedVisualState(paused) { this._pausedVisualState = !!paused; }
 
-    invalidateVisualState() { this._visualStateDirty = true; }
+    invalidateVisualState() {
+        this._viewDirty = true;
+        this._highlightsDirty = true;
+        for (const layer of this._highlights) layer.applied = undefined;
+    }
 
     updateFromRuntime(runtime) {
         this.assertLive();
@@ -240,14 +255,23 @@ export class MicrocosmRenderer {
         this._height = height;
         this._tileCount = tileCount;
         this._cellCount = cellCount;
-        if (this._visualStateDirty) {
-            runtime.setRenderVisualState(this.visualState());
-            this._visualStateDirty = false;
+        if (this._viewDirty) {
+            runtime.setRenderView(this.visualState());
+            this._viewDirty = false;
+            if (this._lattice) {
+                const view = TILE_VIEWS_BY_KEY[this._displayMode];
+                this._lattice.colormap = this._colormaps[view.key];
+                this._lattice.setScaleTransform(view.scale);
+            }
         }
-        const dataView = runtime.views.latticeRgba;
-        if (!dataView || dataView.dtype !== "f32" || dataView.length !== tileCount * 4) throw new Error(`Microcosm lattice RGBA view must contain ${tileCount * 4} f32 values.`);
+        const dataView = runtime.views.tileField;
+        if (!dataView || dataView.dtype !== "f32" || dataView.length !== tileCount) throw new Error(`Microcosm tile field view must contain ${tileCount} f32 values.`);
         if (!this._lattice || dimensionsChanged || dataView !== this._latticeDataView) this.createLattice(dataView);
         else this._lattice.refreshFromWasm({ keepCPUData: false });
+        if (this._highlightsDirty) {
+            this.updateHighlights();
+            this._highlightsDirty = false;
+        }
         const pointDataView = runtime.views.cellPointData;
         const rotationDataView = runtime.views.cellRotationData;
         const scaleDataView = runtime.views.cellScaleData;
@@ -270,26 +294,103 @@ export class MicrocosmRenderer {
             this._lattice.clearWasmSources();
             this._lattice.destroy();
         }
+        const view = TILE_VIEWS_BY_KEY[this._displayMode];
         this._latticeDataView = dataView;
         this._lattice = this._wgpu.createLatticeSpace({
             dimensions: [this._height, this._width],
-            componentCount: 4,
+            componentCount: 1,
             wasmData: dataView,
             origin: [-this._height * 0.5 + 0.5, -this._width * 0.5 + 0.5, 0],
             spacing: [1, 1, 1],
             cellScale: 1,
-            colorMode: "rgba",
-            colorSpace: "srgb",
+            colorMode: "scalar",
+            colormap: this._colormaps[view.key],
+            scaleTransform: view.scale,
             opacity: 1,
             lit: false,
             blendMode: "opaque",
             depthWrite: true,
             depthTest: true,
             keepCPUData: false,
-            name: "microcosm.composited-lattice"
+            name: "microcosm.tile-field"
         });
         this._lattice.transform.setRotationFromEuler(0, 0, -Math.PI * 0.5);
         this._scene.add(this._lattice);
+        this.createHighlights();
+    }
+
+    createHighlights() {
+        this.destroyHighlights();
+        const tileCount = this._width * this._height;
+        this._highlights = HIGHLIGHTS.map((spec) => {
+            const lattice = this._wgpu.createLatticeSpace({
+                dimensions: [this._height, this._width],
+                origin: [-this._height * 0.5 + 0.5, -this._width * 0.5 + 0.5, spec.z],
+                spacing: [1, 1, 1],
+                cellScale: 1,
+                colorMode: "solid",
+                solidColor: this._wgpu.color.srgbToLinear([...spec.color, spec.alpha]),
+                mask: new Uint32Array(tileCount),
+                opacity: 1,
+                lit: false,
+                blendMode: "transparent",
+                depthWrite: false,
+                depthTest: false,
+                keepCPUData: true,
+                visible: false,
+                name: `microcosm.${spec.name}-highlight`
+            });
+            lattice.transform.setRotationFromEuler(0, 0, -Math.PI * 0.5);
+            this._scene.add(lattice);
+            return { name: spec.name, lattice, mask: new Uint32Array(tileCount), applied: undefined };
+        });
+        this._highlightsDirty = true;
+    }
+
+    destroyHighlights() {
+        for (const layer of this._highlights) {
+            this._scene?.remove?.(layer.lattice);
+            layer.lattice.clearWasmSources();
+            layer.lattice.destroy();
+        }
+        this._highlights = [];
+    }
+
+    highlightState(name) {
+        if (name === "brush") return this._brushPreview;
+        if (name === "hover") return this._hoverTile;
+        return this._selectedTile;
+    }
+
+    updateHighlights() {
+        for (const layer of this._highlights) {
+            const state = this.highlightState(layer.name);
+            if (layer.applied !== undefined && (layer.name === "brush" ? sameBrush(state, layer.applied) : sameTile(state, layer.applied))) continue;
+            layer.mask.fill(0);
+            const drawn = layer.name === "brush" ? this.markBrush(layer.mask, state) : this.markTile(layer.mask, state);
+            layer.lattice.updateMask(layer.mask, 0);
+            layer.lattice.visible = drawn;
+            layer.applied = state;
+        }
+    }
+
+    markTile(mask, tile) {
+        if (!tile || tile.x < 0 || tile.y < 0 || tile.x >= this._width || tile.y >= this._height) return false;
+        mask[this.tileIndex(tile.x, tile.y)] = 1;
+        return true;
+    }
+
+    markBrush(mask, brush) {
+        if (!brush) return false;
+        const spanX = Math.min(Math.max(1, brush.width), this._width);
+        const spanY = Math.min(Math.max(1, brush.height), this._height);
+        const startX = brush.x - Math.floor(spanX / 2);
+        const startY = brush.y - Math.floor(spanY / 2);
+        for (let dx = 0; dx < spanX; dx++) {
+            const column = wrapIndex(startX + dx, this._width) * this._height;
+            for (let dy = 0; dy < spanY; dy++) mask[column + wrapIndex(startY + dy, this._height)] = 1;
+        }
+        return true;
     }
 
     createCells(pointDataView, rotationDataView, scaleDataView, rgbaView, instanceCount) {
@@ -419,6 +520,7 @@ export class MicrocosmRenderer {
         }
         this._lattice = null;
         this._latticeDataView = null;
+        this.destroyHighlights();
         if (this._cells) {
             this._scene?.remove?.(this._cells);
             this._cells.clearWasmSources();
