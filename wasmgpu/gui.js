@@ -1,4 +1,5 @@
 import { MICROCOSM_DISPLAY_MODES } from "./render.js";
+import { MicrocosmStaleError } from "./client.js";
 
 const DISPLAY_LABELS = Object.freeze({
     enval: "Enval",
@@ -16,6 +17,7 @@ const ELEMENT_KEYS = Object.freeze(["A", "B", "C", "D", "E", "F"]);
 const DETAIL_REFRESH_INTERVAL_MS = 1500;
 const LINEAGE_REFRESH_INTERVAL_MS = 2500;
 const LINEAGE_LIST_REFRESH_INTERVAL_MS = 5000;
+const DETAIL_KINDS = Object.freeze(["cell", "lineage", "lineageList"]);
 const CELL_FLUX_LIMIT = 24;
 const LINEAGE_LIST_LIMIT = 32;
 const GENOME_PATCH_SCHEMA = "microcosm.genome_patch.v6";
@@ -29,11 +31,11 @@ const ANALYSIS_BINS = 24;
 const ANALYSIS_LOW_PERCENTILE = 1;
 const ANALYSIS_HIGH_PERCENTILE = 99;
 const ANALYSIS_QUANTITIES = Object.freeze({
-    radius: { label: "Radius", view: "cellRadius" },
-    energy: { label: "Energy", view: "cellEnergy" },
-    age: { label: "Age (s)", view: "cellAgeSeconds" },
-    enzymes: { label: "Enzyme count", view: "cellEnzymeCount" },
-    generation: { label: "Generation", view: "cellGeneration" }
+    radius: { label: "Radius" },
+    energy: { label: "Energy" },
+    age: { label: "Age (s)" },
+    enzymes: { label: "Enzyme count" },
+    generation: { label: "Generation" }
 });
 const ANALYSIS_PALETTE = "okabeito";
 const ANALYSIS_HISTOGRAM_PALETTE_INDEX = 5;
@@ -64,8 +66,6 @@ const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace
 const htmlValue = (value) => ({ html: value });
 
 const renderValue = (value) => { if (value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, "html")) return value.html; return escapeHtml(displayValue(value)); };
-
-const formatArraySample = (array, count = 8) => { if (!array) return "—"; const size = Math.min(count, array.length), out = []; for (let i = 0; i < size; i++) out.push(displayValue(array[i])); return out.length > 0 ? out.join(", ") : "—"; };
 
 const detailRows = (rows) => rows.map(([label, value]) => `<div class="detailRow"><span>${escapeHtml(label)}</span><strong>${renderValue(value)}</strong></div>`).join("");
 
@@ -110,14 +110,12 @@ export class MicrocosmGUI {
             status: root.getElementById("status"),
             diagnostics: root.getElementById("diagnostics"),
             renderStats: root.getElementById("renderStats"),
-            views: root.getElementById("views"),
             analysisPanel: root.getElementById("analysisPanel"),
             analysisNote: root.getElementById("analysisNote"),
             analysisBody: root.getElementById("analysisBody"),
             analysisQuantity: root.getElementById("analysisQuantity"),
             analysisCanvas: root.getElementById("analysisCanvas"),
             analysisSummary: root.getElementById("analysisSummary"),
-            samples: root.getElementById("samples"),
             errors: root.getElementById("errors"),
             pauseButton: root.getElementById("pauseButton"),
             stepButton: root.getElementById("stepButton"),
@@ -125,6 +123,7 @@ export class MicrocosmGUI {
             fitViewButton: root.getElementById("fitViewButton"),
             fullscreenButton: root.getElementById("fullscreenButton"),
             seedInput: root.getElementById("seedInput"),
+            randomizeSeed: root.getElementById("randomizeSeed"),
             displayMode: root.getElementById("displayMode"),
             interactionMode: root.getElementById("interactionMode"),
             brushWidth: root.getElementById("brushWidth"),
@@ -172,7 +171,10 @@ export class MicrocosmGUI {
         this.elements = elements;
         this._lastInspectionPayload = null;
         this._lastGenomeEditResult = null;
-        this._forceDetailRefresh = true;
+        this._onDetails = null;
+        this._analysisOpen = false;
+        this._forcedDetails = new Set(DETAIL_KINDS);
+        this._openDetails = new Set();
         this._detail = {
             selectedCellId: null,
             selectedLineageId: null,
@@ -186,9 +188,9 @@ export class MicrocosmGUI {
             fluxError: null,
             lineageError: null,
             lineageListError: null,
-            lastCellRefreshMs: 0,
-            lastLineageRefreshMs: 0,
-            lastLineageListRefreshMs: 0
+            lastCellRefreshMs: -Infinity,
+            lastLineageRefreshMs: -Infinity,
+            lastLineageListRefreshMs: -Infinity
         };
         this.populateDisplayModes();
     }
@@ -259,6 +261,7 @@ export class MicrocosmGUI {
     }
 
     bindControls(handlers) {
+        this._onDetails = handlers.detailsLoaded || null;
         if (this.elements.pauseButton) this.elements.pauseButton.addEventListener("click", () => handlers.pause && handlers.pause());
         if (this.elements.stepButton) this.elements.stepButton.addEventListener("click", () => handlers.step && handlers.step());
         if (this.elements.resetButton) this.elements.resetButton.addEventListener("click", () => handlers.reset && handlers.reset());
@@ -291,6 +294,13 @@ export class MicrocosmGUI {
                 if (Number.isFinite(lineageId) && handlers.selectLineage) handlers.selectLineage(lineageId);
             });
         }
+        if (this.elements.randomizeSeed) {
+            this.elements.randomizeSeed.addEventListener("click", (event) => {
+                event.preventDefault();
+                this.seed = String(crypto.getRandomValues(new Uint32Array(1))[0]);
+                if (handlers.reset) handlers.reset();
+            });
+        }
         if (this.elements.seedInput) {
             this.elements.seedInput.addEventListener("keydown", (event) => {
                 if (event.key !== "Enter") return;
@@ -301,7 +311,7 @@ export class MicrocosmGUI {
     }
 
     forceRefreshDetails() {
-        this._forceDetailRefresh = true;
+        this._forcedDetails = new Set(DETAIL_KINDS);
     }
 
     setPaused(paused) {
@@ -416,7 +426,7 @@ export class MicrocosmGUI {
         this._analysis = { samples: [], head: 0, nextSampleTick: 0, lastTick: -1, lastDrawMs: -Infinity };
     }
 
-    updateAnalysis(runtime, stats) {
+    updateAnalysis(client, stats) {
         if (!this._analysis) this.resetAnalysis();
         const analysis = this._analysis;
         const tick = Number(stats.tick_count);
@@ -427,8 +437,19 @@ export class MicrocosmGUI {
         const nowMs = performance.now();
         if (nowMs - this._analysis.lastDrawMs < ANALYSIS_REDRAW_INTERVAL_MS) return;
         this._analysis.lastDrawMs = nowMs;
-        try { this.drawAnalysis(runtime); }
-        catch (error) { this.setAnalysisNote(`Population analysis failed: ${error.message}`); }
+        this.requestAnalysis(client);
+    }
+
+    async requestAnalysis(client) {
+        if (this._analysisOpen) return;
+        this._analysisOpen = true;
+        const selected = this.elements.analysisQuantity?.value;
+        const key = Object.hasOwn(ANALYSIS_QUANTITIES, selected) ? selected : "radius";
+        try {
+            const values = Array.from(await client.call("cellColumn", key));
+            if (this.elements.analysisPanel.open) this.drawAnalysis(ANALYSIS_QUANTITIES[key], values);
+        } catch (error) { if (!(error instanceof MicrocosmStaleError)) this.setAnalysisNote(`Population analysis failed: ${error.message}`); }
+        finally { this._analysisOpen = false; }
     }
 
     recordAnalysisSample(tick, stats) {
@@ -453,7 +474,7 @@ export class MicrocosmGUI {
         if (analysisBody) analysisBody.hidden = Boolean(message);
     }
 
-    drawAnalysis(runtime) {
+    drawAnalysis(quantity, values) {
         const Chalkboard = globalThis.Chalkboard;
         if (!Chalkboard || !Chalkboard.plot || !Chalkboard.stat) { this.setAnalysisNote("Chalkboard unavailable"); return; }
         const canvas = this.elements.analysisCanvas;
@@ -463,7 +484,7 @@ export class MicrocosmGUI {
         context.clearRect(0, 0, canvas.width, canvas.height);
         context.font = "12px sans-serif";
         this.drawAnalysisHistory(Chalkboard, context, canvas.width);
-        this.drawAnalysisDistribution(Chalkboard, context, canvas.width, runtime);
+        this.drawAnalysisDistribution(Chalkboard, context, canvas.width, quantity, values);
     }
 
     drawAnalysisAxes(context, width, top, height, labels) {
@@ -516,10 +537,7 @@ export class MicrocosmGUI {
         });
     }
 
-    drawAnalysisDistribution(Chalkboard, context, width, runtime) {
-        const quantity = ANALYSIS_QUANTITIES[this.elements.analysisQuantity?.value] || ANALYSIS_QUANTITIES.radius;
-        const view = runtime.views[quantity.view];
-        const values = view ? Array.from(view.array()) : [];
+    drawAnalysisDistribution(Chalkboard, context, width, quantity, values) {
         const summary = this.elements.analysisSummary;
         const top = ANALYSIS_DISTRIBUTION_TOP;
         const plotHeight = ANALYSIS_DISTRIBUTION_HEIGHT;
@@ -563,18 +581,18 @@ export class MicrocosmGUI {
     }
 
     update(state) {
-        const runtime = state.runtime;
+        const client = state.client;
         const renderer = state.renderer;
-        if (!runtime || !runtime.ready) return;
-        const stats = runtime.stats || {};
-        this.updateAnalysis(runtime, stats);
+        if (!client || !client.ready || !client.stats) return;
+        const stats = client.stats;
+        this.updateAnalysis(client, stats);
         const renderStats = renderer ? renderer.diagnostics : {};
         const interaction = state.interaction ? state.interaction.state : null;
         if (interaction) this.setMode(interaction.mode);
         this.updateGenomeEditControls(interaction);
-        this.updateDetailQueries(runtime, interaction);
+        this.updateDetailQueries(client, interaction);
         const diagnostics = [
-            ["Version", runtime.version],
+            ["Version", client.version],
             ["Tick", stats.tick_count],
             ["FPS", state.fps],
             ["TPS", state.tps],
@@ -640,17 +658,15 @@ export class MicrocosmGUI {
                 </div>
             `).join("");
         }
-        this.updateViewTable(runtime);
-        this.updateSamples(runtime);
         this.updateInspection(interaction);
         this.updateRichInspection(interaction);
     }
 
-    updateDetailQueries(runtime, interaction) {
+    updateDetailQueries(client, interaction) {
         const now = performance.now();
         const selectedCellId = interaction && interaction.selectedCellId != null ? Number(interaction.selectedCellId) >>> 0 : null;
         const selectedLineageId = interaction && interaction.selectedLineageId != null ? Number(interaction.selectedLineageId) >>> 0 : null;
-        const force = this._forceDetailRefresh;
+        const forced = this._forcedDetails;
         if (selectedCellId !== this._detail.selectedCellId) {
             this._detail.selectedCellId = selectedCellId;
             this._detail.cellDetail = null;
@@ -659,46 +675,66 @@ export class MicrocosmGUI {
             this._detail.cellError = null;
             this._detail.elementError = null;
             this._detail.fluxError = null;
-            this._detail.lastCellRefreshMs = 0;
+            this._detail.lastCellRefreshMs = -Infinity;
         }
         if (selectedLineageId !== this._detail.selectedLineageId) {
             this._detail.selectedLineageId = selectedLineageId;
             this._detail.lineage = null;
             this._detail.lineageError = null;
-            this._detail.lastLineageRefreshMs = 0;
+            this._detail.lastLineageRefreshMs = -Infinity;
         }
-        if (selectedCellId !== null && (force || now - this._detail.lastCellRefreshMs >= DETAIL_REFRESH_INTERVAL_MS)) {
-            this.refreshCellDetails(runtime, selectedCellId);
-            this._detail.lastCellRefreshMs = now;
+        if (selectedCellId !== null && (forced.has("cell") || now - this._detail.lastCellRefreshMs >= DETAIL_REFRESH_INTERVAL_MS)) {
+            if (this.requestDetail("cell", () => this.refreshCellDetails(client, selectedCellId))) this._detail.lastCellRefreshMs = now;
         }
-        if (selectedLineageId !== null && (force || now - this._detail.lastLineageRefreshMs >= LINEAGE_REFRESH_INTERVAL_MS)) {
-            this.refreshLineageDetail(runtime, selectedLineageId);
-            this._detail.lastLineageRefreshMs = now;
+        if (selectedLineageId !== null && (forced.has("lineage") || now - this._detail.lastLineageRefreshMs >= LINEAGE_REFRESH_INTERVAL_MS)) {
+            if (this.requestDetail("lineage", () => this.refreshLineageDetail(client, selectedLineageId))) this._detail.lastLineageRefreshMs = now;
         }
-        if (force || !this._detail.lineageList || now - this._detail.lastLineageListRefreshMs >= LINEAGE_LIST_REFRESH_INTERVAL_MS) {
-            this.refreshLineageList(runtime);
-            this._detail.lastLineageListRefreshMs = now;
+        if (forced.has("lineageList") || now - this._detail.lastLineageListRefreshMs >= LINEAGE_LIST_REFRESH_INTERVAL_MS) {
+            if (this.requestDetail("lineageList", () => this.refreshLineageList(client))) this._detail.lastLineageListRefreshMs = now;
         }
-        this._forceDetailRefresh = false;
     }
 
-    refreshCellDetails(runtime, cellId) {
-        try { this._detail.cellDetail = runtime.inspectCellDetail(cellId, { fluxLimit: CELL_FLUX_LIMIT }); this._detail.cellError = null; }
-        catch (error) { this._detail.cellDetail = null; this._detail.cellError = errorText(error); }
-        try { this._detail.elements = runtime.inspectCellElements(cellId); this._detail.elementError = null; }
-        catch (error) { this._detail.elements = null; this._detail.elementError = errorText(error); }
-        try { this._detail.fluxes = runtime.inspectCellFluxes(cellId, { limit: CELL_FLUX_LIMIT }); this._detail.fluxError = null; }
-        catch (error) { this._detail.fluxes = null; this._detail.fluxError = errorText(error); }
+    requestDetail(kind, refresh) {
+        if (this._openDetails.has(kind)) return false;
+        this._openDetails.add(kind);
+        this._forcedDetails.delete(kind);
+        refresh().finally(() => {
+            this._openDetails.delete(kind);
+            if (this._onDetails) this._onDetails();
+        });
+        return true;
     }
 
-    refreshLineageDetail(runtime, lineageId) {
-        try { this._detail.lineage = runtime.inspectLineage(lineageId); this._detail.lineageError = null; }
-        catch (error) { this._detail.lineage = null; this._detail.lineageError = errorText(error); }
+    async refreshCellDetails(client, cellId) {
+        let details;
+        try { details = await client.call("cellDetails", cellId, CELL_FLUX_LIMIT); }
+        catch (error) {
+            if (error instanceof MicrocosmStaleError) return;
+            const failure = { error: errorText(error) };
+            details = { detail: failure, elements: failure, fluxes: failure };
+        }
+        if (cellId !== this._detail.selectedCellId) return;
+        this._detail.cellDetail = details.detail.value ?? null;
+        this._detail.cellError = details.detail.error ?? null;
+        this._detail.elements = details.elements.value ?? null;
+        this._detail.elementError = details.elements.error ?? null;
+        this._detail.fluxes = details.fluxes.value ?? null;
+        this._detail.fluxError = details.fluxes.error ?? null;
     }
 
-    refreshLineageList(runtime) {
-        try { this._detail.lineageList = runtime.listLineages({ limit: LINEAGE_LIST_LIMIT }); this._detail.lineageListError = null; }
-        catch (error) { this._detail.lineageList = null; this._detail.lineageListError = errorText(error); }
+    async refreshLineageDetail(client, lineageId) {
+        let lineage = null;
+        let failure = null;
+        try { lineage = await client.call("inspectLineage", lineageId); }
+        catch (error) { if (error instanceof MicrocosmStaleError) return; failure = errorText(error); }
+        if (lineageId !== this._detail.selectedLineageId) return;
+        this._detail.lineage = lineage;
+        this._detail.lineageError = failure;
+    }
+
+    async refreshLineageList(client) {
+        try { this._detail.lineageList = await client.call("listLineages", LINEAGE_LIST_LIMIT); this._detail.lineageListError = null; }
+        catch (error) { if (error instanceof MicrocosmStaleError) return; this._detail.lineageList = null; this._detail.lineageListError = errorText(error); }
     }
 
     updateInspection(interaction) {
@@ -716,16 +752,7 @@ export class MicrocosmGUI {
             mode: interaction.mode,
             brush: interaction.brush
         };
-        if (this.elements.hoverInspector) {
-            const tile = interaction.hoverTileInfo;
-            this.elements.hoverInspector.innerHTML = tile ? detailRows([
-                ["Tile", `${tile.x}, ${tile.y}`],
-                ["Enval", tile.enval],
-                ["Enval landscape target", tile.enval_landscape_target ?? "—"],
-                ["Cell centers", tile.cell_center_count],
-                ["Total elements", tile.total_element_concentration]
-            ]) : payloadMessage("Move over the canvas to probe a tile.");
-        }
+        this.updateHover(interaction);
         if (this.elements.tileInspector) {
             const tile = interaction.selectedTileInfo;
             this.elements.tileInspector.innerHTML = tile ? detailRows([
@@ -769,6 +796,20 @@ export class MicrocosmGUI {
                 ["Brush", `${interaction.brush.width} × ${interaction.brush.height}`],
                 ["Brush payload", interaction.mode === "edit-genome" ? "genome patch" : `Δ enval ${displayValue(interaction.brush.delta)}`]
             ]);
+        }
+    }
+
+    updateHover(interaction) {
+        if (this._lastInspectionPayload) this._lastInspectionPayload.hoverTile = interaction.hoverTileInfo;
+        if (this.elements.hoverInspector) {
+            const tile = interaction.hoverTileInfo;
+            this.elements.hoverInspector.innerHTML = tile ? detailRows([
+                ["Tile", `${tile.x}, ${tile.y}`],
+                ["Enval", tile.enval],
+                ["Enval landscape target", tile.enval_landscape_target ?? "—"],
+                ["Cell centers", tile.cell_center_count],
+                ["Total elements", tile.total_element_concentration]
+            ]) : payloadMessage("Move over the canvas to probe a tile.");
         }
     }
 
@@ -953,41 +994,6 @@ export class MicrocosmGUI {
             { label: "Action", value: (lineage) => htmlValue(buttonForLineage(lineage.lineage_id)) }
         ], list.lineages || [], "No extant lineages returned.");
         this.elements.lineageList.innerHTML = header + table;
-    }
-
-    updateViewTable(runtime) {
-        if (!this.elements.views) return;
-        const rows = runtime.viewDiagnostics().map((view) => `
-            <tr class="${view.ok ? "" : "isBad"}">
-                <td>${escapeHtml(view.key)}</td>
-                <td>${escapeHtml(view.dtype)}</td>
-                <td>${escapeHtml(displayValue(view.ptr))}</td>
-                <td>${escapeHtml(displayValue(view.length))}</td>
-                <td>${escapeHtml(displayValue(view.expectedLength))}</td>
-                <td>${view.ok ? "ok" : "mismatch"}</td>
-            </tr>
-        `).join("");
-        this.elements.views.innerHTML = `
-            <table>
-                <thead><tr><th>View</th><th>dtype</th><th>ptr</th><th>length</th><th>expected</th><th>status</th></tr></thead>
-                <tbody>${rows}</tbody>
-            </table>
-        `;
-    }
-
-    updateSamples(runtime) {
-        if (!this.elements.samples) return;
-        this.elements.samples.innerHTML = `
-            <div><strong>tileField[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.tileField && runtime.views.tileField.array()))}</div>
-            <div><strong>cellId[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellId && runtime.views.cellId.array()))}</div>
-            <div><strong>cellPointData[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellPointData && runtime.views.cellPointData.array()))}</div>
-            <div><strong>cellRotationData[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellRotationData && runtime.views.cellRotationData.array()))}</div>
-            <div><strong>cellScaleData[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellScaleData && runtime.views.cellScaleData.array()))}</div>
-            <div><strong>cellRgba[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellRgba && runtime.views.cellRgba.array()))}</div>
-            <div><strong>cellRadius[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellRadius && runtime.views.cellRadius.array()))}</div>
-            <div><strong>cellEnergy[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellEnergy && runtime.views.cellEnergy.array()))}</div>
-            <div><strong>cellLineage[0..]</strong>: ${escapeHtml(formatArraySample(runtime.views.cellLineage && runtime.views.cellLineage.array()))}</div>
-        `;
     }
 
     payloadFor(kind) {

@@ -1,3 +1,5 @@
+import { MicrocosmStaleError } from "./client.js";
+
 const DEFAULT_BRUSH = Object.freeze({ width: 10, height: 10, delta: 0.05 });
 const CLICK_DRAG_THRESHOLD_PX = 4;
 
@@ -8,6 +10,10 @@ const normalizeBrushSpan = (value, fallback) => { const parsed = Math.round(Numb
 const normalizeBrushDelta = (value, fallback) => { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : fallback; };
 
 const sameTile = (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y);
+
+const tileInfoFrom = (part, tile) => part.error === undefined ? part.value : { kind: "tile-error", x: tile.x, y: tile.y, error: part.error };
+
+const cellInfoFrom = (part, cellId) => part.error === undefined ? part.value : { kind: "cell-error", cell_id: cellId, error: part.error };
 
 const isEditableShortcutTarget = (target) => {
     if (!(target instanceof Element)) return false;
@@ -23,12 +29,13 @@ export class MicrocosmInteraction {
     }
 
     constructor(options = {}) {
-        if (!options.runtime) throw new Error("MicrocosmInteraction requires a MicrocosmRuntime.");
+        if (!options.client) throw new Error("MicrocosmInteraction requires a MicrocosmClient.");
         if (!options.renderer) throw new Error("MicrocosmInteraction requires a MicrocosmRenderer.");
-        this.runtime = options.runtime;
+        this.client = options.client;
         this.renderer = options.renderer;
         this.canvas = options.canvas || options.renderer.canvas;
         this.onChange = options.onChange || null;
+        this.onHover = options.onHover || null;
         this.onMutation = options.onMutation || null;
         this.onError = options.onError || null;
         this.genomePatch = options.genomePatch || null;
@@ -41,13 +48,17 @@ export class MicrocosmInteraction {
         this.selectedCellId = null;
         this.selectedCellInfo = null;
         this.selectedLineageId = null;
-        this.isPainting = false;
-        this.lastPaintKey = null;
+        this.stroke = null;
         this.pendingLeftClick = null;
         this.attached = false;
         this._listeners = [];
+        this._selection = null;
+        this._hoverRequestOpen = false;
+        this._refreshOpen = false;
         this.syncRendererState();
     }
+
+    get isPainting() { return this.stroke !== null; }
 
     get state() {
         return {
@@ -79,8 +90,7 @@ export class MicrocosmInteraction {
         for (const entry of this._listeners) entry.target.removeEventListener(entry.type, entry.listener, entry.options);
         this._listeners = [];
         this.attached = false;
-        this.isPainting = false;
-        this.lastPaintKey = null;
+        this.stroke = null;
         this.pendingLeftClick = null;
     }
 
@@ -96,8 +106,7 @@ export class MicrocosmInteraction {
 
     setMode(mode) {
         this.mode = normalizeMode(mode);
-        this.isPainting = false;
-        this.lastPaintKey = null;
+        this.stroke = null;
         this.pendingLeftClick = null;
         this.syncRendererState();
         this.notifyChange();
@@ -113,7 +122,14 @@ export class MicrocosmInteraction {
         this.notifyChange();
     }
 
+    resetWorld() {
+        this.stroke = null;
+        this.hoverTileInfo = null;
+        this.clearSelection();
+    }
+
     clearSelection() {
+        this._selection = null;
         this.selectedTile = null;
         this.selectedTileInfo = null;
         this.selectedCellId = null;
@@ -125,27 +141,58 @@ export class MicrocosmInteraction {
     }
 
     clearLineageSelection() {
+        if (this._selection) this._selection.withLineage = false;
         this.selectedLineageId = null;
         this.syncRendererState();
         this.notifyChange();
     }
 
     selectLineage(lineageId) {
+        if (this._selection) this._selection.withLineage = false;
         const parsed = Number(lineageId);
         this.selectedLineageId = Number.isFinite(parsed) ? (parsed >>> 0) : null;
         this.syncRendererState();
         this.notifyChange();
     }
 
-    refreshSelection() {
-        if (!this.runtime || !this.runtime.ready) return;
-        if (this.selectedTile) this.selectedTileInfo = this.safeInspectTile(this.selectedTile);
-        if (this.hoverTile) this.hoverTileInfo = this.safeInspectTile(this.hoverTile);
-        if (this.selectedCellId !== null) {
-            try { this.selectedCellInfo = this.runtime.inspectCell(this.selectedCellId); }
-            catch { this.selectedCellId = null; this.selectedCellInfo = null; }
-        }
-        this.syncRendererState();
+    async refreshSelection() {
+        if (!this.client.ready || this._refreshOpen) return;
+        const { hoverTile, selectedTile, selectedCellId } = this;
+        if (!hoverTile && !selectedTile && selectedCellId === null) return;
+        this._refreshOpen = true;
+        try {
+            const info = await this.client.call("inspectSelection", { hoverTile, selectedTile, selectedCellId });
+            if (hoverTile && sameTile(hoverTile, this.hoverTile)) this.hoverTileInfo = tileInfoFrom(info.hoverTile, hoverTile);
+            if (selectedTile && sameTile(selectedTile, this.selectedTile)) this.selectedTileInfo = tileInfoFrom(info.selectedTile, selectedTile);
+            if (selectedCellId !== null && selectedCellId === this.selectedCellId) {
+                this.selectedCellInfo = info.selectedCell.value ?? null;
+                if (this.selectedCellInfo === null) this.selectedCellId = null;
+            }
+            this.syncRendererState();
+            if (selectedTile || selectedCellId !== null) this.notifyChange();
+            else this.notifyHover();
+        } catch (error) { this.reportError(error); }
+        finally { this._refreshOpen = false; }
+    }
+
+    async requestHoverInfo() {
+        if (!this.client.ready || !this.hoverTile || this._hoverRequestOpen) return;
+        const tile = this.hoverTile;
+        this._hoverRequestOpen = true;
+        try {
+            const info = await this.client.call("inspectTile", tile);
+            if (sameTile(tile, this.hoverTile)) { this.hoverTileInfo = info; this.notifyHover(); }
+        } catch (error) { this.reportError(error); }
+        finally { this._hoverRequestOpen = false; }
+        if (this.hoverTile && !sameTile(tile, this.hoverTile) && this.wantsHoverInfo) this.requestHoverInfo();
+    }
+
+    get wantsHoverInfo() { return !this.pendingLeftClick || !this.pendingLeftClick.moved; }
+
+    reportError(error) {
+        if (error instanceof MicrocosmStaleError) return;
+        if (this.onError) this.onError(error);
+        else console.error(error);
     }
 
     tileFromEvent(event) {
@@ -156,26 +203,16 @@ export class MicrocosmInteraction {
         return this.renderer.simulationFromClient(event.clientX, event.clientY);
     }
 
-    inspectTile(tile) {
-        if (!tile) return null;
-        return this.runtime.inspectTile(tile.x, tile.y);
-    }
-
-    inspectCell(cellId) {
-        if (cellId == null) return null;
-        return this.runtime.inspectCell(cellId);
-    }
-
     handlePointerMove(event) {
         this.updatePendingLeftClick(event);
         const tile = this.tileFromEvent(event);
-        const refreshHoverInfo = !this.pendingLeftClick || !this.pendingLeftClick.moved;
-        if (!sameTile(tile, this.hoverTile)) {
+        if (!sameTile(tile, this.hoverTile) && (tile || this.hoverTile)) {
             this.hoverTile = tile ? { x: tile.x, y: tile.y } : null;
-            this.hoverTileInfo = this.hoverTile && refreshHoverInfo ? this.safeInspectTile(this.hoverTile) : null;
+            if (!this.hoverTile || !this.wantsHoverInfo) this.hoverTileInfo = null;
+            else this.requestHoverInfo();
             this.syncRendererState();
-            this.notifyChange();
-        } else if (this.hoverTile && refreshHoverInfo && !this.hoverTileInfo) { this.hoverTileInfo = this.safeInspectTile(this.hoverTile); this.notifyChange(); }
+            this.notifyHover();
+        } else if (this.hoverTile && !this.hoverTileInfo && this.wantsHoverInfo) this.requestHoverInfo();
         if ((this.mode === "edit" || this.mode === "edit-genome") && this.isPainting) this.applyBrush(tile, event);
     }
 
@@ -195,8 +232,7 @@ export class MicrocosmInteraction {
         if ((this.mode === "edit" || this.mode === "edit-genome") && event.button === 2) {
             event.preventDefault();
             this.pendingLeftClick = null;
-            this.isPainting = true;
-            this.lastPaintKey = null;
+            this.stroke = { pointerId: event.pointerId, lastPaintKey: null, failed: false };
             try { this.canvas.setPointerCapture(event.pointerId); } catch { /* ignore */ }
             this.applyBrush(tile, event);
             return;
@@ -211,8 +247,7 @@ export class MicrocosmInteraction {
     handlePointerUp(event) {
         if (event.button === 0) { this.finishPendingLeftClick(event); return; }
         if (event.button === 2) {
-            this.isPainting = false;
-            this.lastPaintKey = null;
+            this.stroke = null;
             try { this.canvas.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
             this.syncRendererState();
             this.notifyChange();
@@ -223,7 +258,7 @@ export class MicrocosmInteraction {
         this.hoverTile = null;
         this.hoverTileInfo = null;
         if (!this.isPainting) this.renderer.setInteractionState({ hoverTile: null, brushPreview: null });
-        this.notifyChange();
+        this.notifyHover();
     }
 
     handleContextMenu(event) {
@@ -255,75 +290,72 @@ export class MicrocosmInteraction {
         this.selectTile(tile, position);
     }
 
-    selectTile(tile, position = null) {
-        if (!tile) return;
+    async selectTile(tile, position = null, withLineage = false) {
+        if (!tile || !this.client.ready) return;
+        const selection = { withLineage };
+        this._selection = selection;
         this.selectedTile = { x: tile.x, y: tile.y };
-        this.selectedTileInfo = this.safeInspectTile(tile);
-        const pick = position ? this.safePickCell(position) : null;
-        const cellId = pick && pick.cell_id != null ? Number(pick.cell_id) >>> 0 : null;
-        this.selectedCellId = cellId;
-        this.selectedCellInfo = cellId === null ? null : this.safeInspectCell(cellId);
+        this.selectedCellId = null;
+        this.selectedCellInfo = null;
         this.syncRendererState();
         this.notifyChange();
+        try {
+            const answer = await this.client.call("selectAt", { x: tile.x, y: tile.y }, position && { x: position.x, y: position.y });
+            if (this._selection !== selection) return;
+            this.selectedTileInfo = tileInfoFrom(answer.tile, tile);
+            this.selectedCellId = answer.cellId;
+            this.selectedCellInfo = answer.cell && cellInfoFrom(answer.cell, answer.cellId);
+            if (selection.withLineage) {
+                const lineageId = this.selectedCellInfo ? this.selectedCellInfo.lineage_id : null;
+                this.selectedLineageId = lineageId == null ? null : Number(lineageId) >>> 0;
+            }
+            this.syncRendererState();
+            this.notifyChange();
+        } catch (error) { this.reportError(error); }
     }
 
     selectLineageFromTile(tile, position = null) {
-        if (!tile) { this.selectedLineageId = null; this.syncRendererState(); this.notifyChange(); return; }
-        this.selectTile(tile, position);
-        if (this.selectedCellInfo && this.selectedCellInfo.lineage_id != null) this.selectedLineageId = Number(this.selectedCellInfo.lineage_id) >>> 0;
-        else this.selectedLineageId = null;
-        this.syncRendererState();
-        this.notifyChange();
+        if (!tile) { this.clearLineageSelection(); return; }
+        this.selectTile(tile, position, true);
     }
 
     applyBrush(tile, event) {
-        if (!tile) return;
+        if (!tile || !this.client.ready) return;
+        const stroke = this.stroke;
         const key = `${this.mode}:${tile.x},${tile.y}`;
-        if (key === this.lastPaintKey) return;
-        this.lastPaintKey = key;
+        if (key === stroke.lastPaintKey) return;
+        stroke.lastPaintKey = key;
         event.preventDefault();
-        let mutation = null;
+        this.hoverTile = { x: tile.x, y: tile.y };
+        this.syncRendererState();
+        this.notifyHover();
+        this.sendDab(stroke, this.hoverTile);
+    }
+
+    async sendDab(stroke, tile) {
+        const brush = { ...this.brush };
         try {
+            let mutation = null;
             if (this.mode === "edit-genome") {
                 const patch = typeof this.genomePatch === "function" ? this.genomePatch() : null;
                 if (!patch) throw new Error("Genome brush requires a genome patch draft.");
-                const result = this.runtime.applyGenomeBrush(tile.x, tile.y, this.brush.width, this.brush.height, patch);
-                mutation = { type: "genome-brush", tile: { x: tile.x, y: tile.y }, brush: { ...this.brush }, result };
+                const result = await this.client.call("applyGenomeBrush", tile.x, tile.y, brush.width, brush.height, patch);
+                mutation = { type: "genome-brush", tile, brush, result };
             } else {
-                this.runtime.applyEnvalBrush(tile.x, tile.y, this.brush.width, this.brush.height, this.brush.delta);
-                mutation = { type: "enval-brush", tile: { x: tile.x, y: tile.y }, brush: { ...this.brush } };
+                await this.client.call("applyEnvalBrush", tile.x, tile.y, brush.width, brush.height, brush.delta);
+                mutation = { type: "enval-brush", tile, brush };
             }
+            this.requestHoverInfo();
+            if (this.onMutation) this.onMutation(mutation);
         } catch (error) {
-            this.lastPaintKey = null;
-            if (this.mode === "edit-genome") {
-                this.isPainting = false;
-                try { this.canvas.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
-                this.syncRendererState();
+            if (stroke.failed) return;
+            stroke.failed = true;
+            if (this.stroke === stroke) {
+                this.stroke = null;
+                try { this.canvas.releasePointerCapture(stroke.pointerId); } catch { /* ignore */ }
             }
-            if (this.onError) this.onError(error);
-            else throw error;
-            return;
+            this.reportError(error);
         }
-        this.hoverTile = { x: tile.x, y: tile.y };
-        this.hoverTileInfo = this.safeInspectTile(this.hoverTile);
-        this.syncRendererState();
-        if (this.onMutation) this.onMutation(mutation);
-        this.notifyChange();
-    }
-
-    safeInspectTile(tile) {
-        try { return this.inspectTile(tile); }
-        catch (error) { return { kind: "tile-error", x: tile.x, y: tile.y, error: error.message }; }
-    }
-
-    safeInspectCell(cellId) {
-        try { return this.inspectCell(cellId); }
-        catch (error) { return { kind: "cell-error", cell_id: cellId, error: error.message }; }
-    }
-
-    safePickCell(position) {
-        try { return this.runtime.pickCell(position.x, position.y); }
-        catch (error) { return { kind: "cell-pick-error", cell_id: null, error: error.message }; }
     }
 
     syncRendererState() {
@@ -338,6 +370,10 @@ export class MicrocosmInteraction {
             hoverTile: this.hoverTile,
             brushPreview
         });
+    }
+
+    notifyHover() {
+        if (this.onHover) this.onHover();
     }
 
     notifyChange() {

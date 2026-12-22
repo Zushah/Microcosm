@@ -351,9 +351,6 @@ impl World {
             .cell_point_data
             .reserve(self.cells.len().saturating_mul(4));
         buffers
-            .cell_rotation_data
-            .reserve(self.cells.len().saturating_mul(4));
-        buffers
             .cell_scale_data
             .reserve(self.cells.len().saturating_mul(4));
         buffers
@@ -362,7 +359,6 @@ impl World {
         buffers.cell_radius.reserve(self.cells.len());
         buffers.cell_energy.reserve(self.cells.len());
         buffers.cell_lineage.reserve(self.cells.len());
-        buffers.cell_flags.reserve(self.cells.len());
         buffers.cell_enzyme_count.reserve(self.cells.len());
         buffers.cell_generation.reserve(self.cells.len());
         buffers.cell_age_seconds.reserve(self.cells.len());
@@ -398,9 +394,6 @@ impl World {
                 0.5,
                 0.0,
             ]);
-            buffers
-                .cell_rotation_data
-                .extend_from_slice(&[0.0, 0.0, 0.0, 1.0]);
             buffers.cell_scale_data.extend_from_slice(&[
                 cell.radius,
                 cell.radius,
@@ -412,7 +405,6 @@ impl World {
             buffers
                 .cell_lineage
                 .push(cell.lineage_id.raw().min(u64::from(u32::MAX)) as u32);
-            buffers.cell_flags.push(1);
             buffers
                 .cell_enzyme_count
                 .push(cell.genome.enzymes.len().min(u32::MAX as usize) as u32);

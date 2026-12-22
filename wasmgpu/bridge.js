@@ -1,8 +1,7 @@
-const DEFAULT_BRIDGE_NAME = "microcosm";
-const DEFAULT_MEMORY_EXPORT = "memory";
+const MEMORY_EXPORT = "memory";
 
-export const REQUIRED_MICROCOSM_EXPORTS = Object.freeze([
-    DEFAULT_MEMORY_EXPORT,
+const REQUIRED_MICROCOSM_EXPORTS = Object.freeze([
+    MEMORY_EXPORT,
     "microcosm_version_ptr",
     "microcosm_version_len",
     "microcosm_abi_version_ptr",
@@ -39,98 +38,55 @@ export const REQUIRED_MICROCOSM_EXPORTS = Object.freeze([
     "microcosm_adjust_tile_enval",
     "microcosm_brush_enval_rect",
     "microcosm_tile_field_ptr",
-    "microcosm_cell_id_ptr",
     "microcosm_cell_point_data_ptr",
     "microcosm_cell_point_data_len",
-    "microcosm_cell_rotation_data_ptr",
-    "microcosm_cell_rotation_data_len",
     "microcosm_cell_scale_data_ptr",
     "microcosm_cell_scale_data_len",
     "microcosm_cell_rgba_ptr",
     "microcosm_cell_rgba_len",
     "microcosm_cell_radius_ptr",
     "microcosm_cell_energy_ptr",
-    "microcosm_cell_lineage_ptr",
-    "microcosm_cell_flags_ptr",
     "microcosm_cell_enzyme_count_ptr",
     "microcosm_cell_generation_ptr",
     "microcosm_cell_age_seconds_ptr"
 ]);
 
-const isObject = (value) => typeof value === "object" && value !== null;
-
 const describeUrl = (url) => url instanceof URL ? url.href : String(url);
 
-export const normalizeInstantiateResult = (result) => {
-    if (result instanceof WebAssembly.Instance) return { instance: result, module: null, exports: result.exports };
-    if (isObject(result) && result.instance instanceof WebAssembly.Instance) return { instance: result.instance, module: result.module || null, exports: result.instance.exports };
-    if (isObject(result) && isObject(result.exports)) return { instance: result, module: null, exports: result.exports };
-    throw new Error("Microcosm WebAssembly instantiation returned an unsupported result shape.");
-};
-
-export const loadMicrocosmWasm = async (wasmUrl, imports = {}) => {
+const loadMicrocosmWasm = async (wasmUrl) => {
     const response = await fetch(wasmUrl);
     if (!response.ok) throw new Error(`Failed to fetch Microcosm WebAssembly from ${describeUrl(wasmUrl)} (${response.status} ${response.statusText}).`);
     const contentType = response.headers.get("content-type") || "";
     if (WebAssembly.instantiateStreaming && contentType.includes("application/wasm")) {
-        try { return await WebAssembly.instantiateStreaming(response, imports); }
+        try { return await WebAssembly.instantiateStreaming(response); }
         catch (error) { throw new Error(`Failed to instantiate Microcosm WebAssembly stream: ${error.message}`); }
     }
     const bytes = await response.arrayBuffer();
-    try { return await WebAssembly.instantiate(bytes, imports); }
+    try { return await WebAssembly.instantiate(bytes); }
     catch (error) { throw new Error(`Failed to instantiate Microcosm WebAssembly bytes: ${error.message}`); }
 };
 
-export const assertMicrocosmExports = (exportsObject, requiredExports = REQUIRED_MICROCOSM_EXPORTS) => {
+const assertMicrocosmExports = (exportsObject) => {
     const missing = [];
-    for (const name of requiredExports) if (!Object.prototype.hasOwnProperty.call(exportsObject, name)) missing.push(name);
+    for (const name of REQUIRED_MICROCOSM_EXPORTS) if (!Object.prototype.hasOwnProperty.call(exportsObject, name)) missing.push(name);
     if (missing.length > 0) throw new Error(`Microcosm WebAssembly is missing required export(s): ${missing.join(", ")}. The checked-in ./rust/microcosm.wasm is likely stale; rebuild it with python scripts/build.py.`);
 };
 
-export const readExportedUtf8 = (module, ptrExport, lenExport, options = {}) => module.readUtf8(
-    { export: ptrExport, args: options.args || [] },
-    { export: lenExport, args: options.args || [] },
-    { name: options.name || `${ptrExport}/${lenExport}`, fatal: options.fatal ?? false }
-);
-
-export const createExportView = (module, descriptor) => module.view({
-    ptr: { export: descriptor.ptr, args: descriptor.args || [] },
-    length: { export: descriptor.length, args: descriptor.args || [] },
-    dtype: descriptor.dtype,
-    name: descriptor.name
-});
-
 export const createMicrocosmBridge = async (options = {}) => {
-    const WasmGPU = options.WasmGPU;
-    if (!WasmGPU || !WasmGPU.webassembly) throw new Error("Microcosm bridge requires a WasmGPU object with a WebAssembly interop accessor.");
     const wasmUrl = options.wasmUrl || new URL("../rust/microcosm.wasm", import.meta.url);
-    const imports = options.imports || {};
-    const name = options.name || DEFAULT_BRIDGE_NAME;
-    const instantiateResult = options.instance ? options.instance : await loadMicrocosmWasm(wasmUrl, imports);
-    const normalized = normalizeInstantiateResult(instantiateResult);
-    const exportsObject = normalized.exports;
-    assertMicrocosmExports(exportsObject, options.requiredExports || REQUIRED_MICROCOSM_EXPORTS);
-    const memorySource = Object.prototype.hasOwnProperty.call(exportsObject, DEFAULT_MEMORY_EXPORT) ? DEFAULT_MEMORY_EXPORT : undefined;
-    const module = normalized.instance instanceof WebAssembly.Instance
-        ? WasmGPU.webassembly.fromInstance(normalized.instance, { memory: memorySource, name })
-        : WasmGPU.webassembly.fromExports(exportsObject, { memory: memorySource, name });
-    const memory = module.memory(memorySource);
-    const getExport = (exportName) => module.getExport(exportName);
-    const getFunction = (exportName) => module.getFunction(exportName);
-    const hasExport = (exportName) => Object.prototype.hasOwnProperty.call(exportsObject, exportName);
+    const { instance } = await loadMicrocosmWasm(wasmUrl);
+    const exportsObject = instance.exports;
+    assertMicrocosmExports(exportsObject);
+    const memory = exportsObject[MEMORY_EXPORT];
+    const decoder = new TextDecoder();
     return {
-        module,
-        exports: exportsObject,
-        instance: normalized.instance,
         memory,
-        wasmUrl,
-        getExport,
-        getFunction,
-        hasExport,
-        readUtf8: (ptrDescriptor, lengthDescriptor, readOptions = {}) => module.readUtf8(ptrDescriptor, lengthDescriptor, readOptions),
-        readExportedUtf8: (ptrExport, lenExport, readOptions = {}) => readExportedUtf8(module, ptrExport, lenExport, readOptions),
-        view: (descriptor) => module.view(descriptor),
-        createExportView: (descriptor) => createExportView(module, descriptor),
-        dataView: (descriptor) => module.dataView(descriptor)
+        getFunction: (name) => {
+            const value = exportsObject[name];
+            if (typeof value !== "function") throw new Error(`Microcosm WebAssembly export ${name} is not a function.`);
+            return value;
+        },
+        readUtf8: (ptr, length) => decoder.decode(new Uint8Array(memory.buffer, ptr, length)),
+        dataView: (ptr, byteLength) => new DataView(memory.buffer, ptr, byteLength)
     };
 };

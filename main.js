@@ -1,30 +1,28 @@
 import { WasmGPU } from "https://cdn.jsdelivr.net/gh/Zushah/WasmGPU@0.11.0/release/WasmGPU.min.js";
-import { MicrocosmRuntime } from "./wasmgpu/runtime.js";
+import { MicrocosmClient, MicrocosmStaleError } from "./wasmgpu/client.js";
 import { MicrocosmRenderer } from "./wasmgpu/render.js";
 import { MicrocosmGUI } from "./wasmgpu/gui.js";
 import { MicrocosmInteraction } from "./wasmgpu/interact.js";
 
 const SEED_QUERY_PARAM = "seed";
-const STEP_MS = 10;
-const MAX_STEPS_PER_FRAME = 6;
-const STEP_BUDGET_MS = 12;
+const RATE_SAMPLE_INTERVAL_MS = 500;
 const HUD_UPDATE_INTERVAL_MS = 200;
 
 const gui = MicrocosmGUI.bind();
 
-let runtime = null;
+let client = null;
 let renderer = null;
 let interaction = null;
 let paused = false;
 let animationFrameId = null;
-let lastWallTimeMs = performance.now();
-let accumulatorMs = 0;
+let guiStale = false;
+let hoverStale = false;
+let lastFrameMs = performance.now();
 let lastHudUpdateMs = 0;
-let fpsFrames = 0;
-let fpsLastSampleMs = performance.now();
+let drawnEpoch = null;
+let drawnTick = 0;
+let rateSample = { ms: performance.now(), tick: 0, frames: 0 };
 let fpsValue = 0;
-let tpsTicks = 0;
-let tpsLastSampleMs = performance.now();
 let tpsValue = 0;
 let fallbackCanvasExpanded = false;
 let startupInfoMathRendered = false;
@@ -39,14 +37,22 @@ const seedUrl = (seed) => { const url = new URL(window.location.href); url.searc
 
 const buildConfig = () => ({ seed: normalizeSeedValue(gui.seed || initialSeed()), width: 320, height: 240, initial_cells: 32 });
 
-const updateGui = () => gui.update({ runtime, renderer, interaction, paused, fps: fpsValue, tps: tpsValue });
+const updateGui = () => { guiStale = false; hoverStale = false; gui.update({ client, renderer, interaction, paused, fps: fpsValue, tps: tpsValue }); };
+
+const requestGuiUpdate = () => { guiStale = true; };
+
+const requestHoverUpdate = () => { hoverStale = true; };
+
+const reportError = (error) => { if (!(error instanceof MicrocosmStaleError)) gui.setError(error); };
+
+const guarded = (action) => async (...args) => { try { await action(...args); } catch (error) { reportError(error); } };
 
 const canvasFullscreenActive = () => Boolean(gui.visualPanel && document.fullscreenElement === gui.visualPanel);
 
 const canvasExpandedActive = () => canvasFullscreenActive() || fallbackCanvasExpanded;
 
 const refreshCanvasViewport = (options = {}) => {
-    if (!renderer) return;
+    if (!renderer || !renderer.hasWorld) return;
     requestAnimationFrame(() => {
         try {
             if (options.fit !== false) renderer.fitView({ saveState: true });
@@ -83,113 +89,70 @@ const toggleCanvasFullscreen = async () => {
 const refreshAfterGenomeEdit = (result) => {
     gui.setGenomeEditResult(result);
     gui.forceRefreshDetails();
-    if (interaction) interaction.refreshSelection();
-    if (renderer && runtime && runtime.ready) {
-        renderer.updateFromRuntime(runtime);
-        renderer.render();
-    }
-    updateGui();
+    interaction.refreshSelection();
+    requestGuiUpdate();
 };
 
-const applySelectedGenomePatch = (patch) => {
-    if (!runtime || !runtime.ready || !interaction) throw new Error("Genome patch requires a ready runtime and selected cell.");
+const applySelectedGenomePatch = async (patch) => {
+    if (!client || !client.ready || !interaction) throw new Error("Genome patch requires a running simulation and selected cell.");
     if (interaction.selectedCellId == null) throw new Error("Select a live cell before applying a genome patch.");
     gui.clearError();
-    const result = runtime.applyCellGenomePatch(interaction.selectedCellId, patch);
-    refreshAfterGenomeEdit(result);
+    refreshAfterGenomeEdit(await client.call("applyCellGenomePatch", interaction.selectedCellId, patch));
 };
 
-const applyGenomeBrushAtSelection = (patch) => {
-    if (!runtime || !runtime.ready || !interaction) throw new Error("Genome brush requires a ready runtime and selected tile.");
+const applyGenomeBrushAtSelection = async (patch) => {
+    if (!client || !client.ready || !interaction) throw new Error("Genome brush requires a running simulation and selected tile.");
     const tile = interaction.selectedTile || interaction.hoverTile;
     if (!tile) throw new Error("Select or hover a tile before applying a genome brush from the GUI.");
     gui.clearError();
-    const brush = interaction.brush || gui.brushOptions;
-    const result = runtime.applyGenomeBrush(tile.x, tile.y, brush.width, brush.height, patch);
-    refreshAfterGenomeEdit(result);
+    const brush = interaction.brush;
+    refreshAfterGenomeEdit(await client.call("applyGenomeBrush", tile.x, tile.y, brush.width, brush.height, patch));
 };
 
-const updateInteractionVisuals = () => {
-    if (!runtime || !runtime.ready || !renderer) return;
-    renderer.updateFromRuntime(runtime);
-    renderer.render();
-    updateGui();
-};
+const updateRunning = () => { if (client) client.setRunning(!paused && !document.hidden); };
 
-const renderOnce = () => {
-    if (!runtime || !runtime.ready || !renderer) return;
-    renderer.updateFromRuntime(runtime);
-    renderer.render();
-    updateGui();
-};
-
-const stepRuntime = (steps) => {
-    if (!runtime || !runtime.ready) return;
-    runtime.step(steps, { refresh: false });
-    runtime.refreshRenderBuffers();
-    tpsTicks += steps;
-};
-
-const stepWithinBudget = () => {
-    const budgetStartMs = performance.now();
-    let steps = 0;
-    while (accumulatorMs >= STEP_MS && steps < MAX_STEPS_PER_FRAME) {
-        if (performance.now() - budgetStartMs >= STEP_BUDGET_MS) {
-            accumulatorMs = 0;
-            break;
-        }
-        runtime.step(1, { refresh: false });
-        accumulatorMs -= STEP_MS;
-        steps++;
-    }
-    return steps;
-};
-
-const resetRuntime = () => {
-    if (!runtime || !renderer) return;
-    gui.clearError();
-    gui.forceRefreshDetails();
+const startWorld = async (config) => {
+    interaction.resetWorld();
+    sendViewChange();
+    const created = client.reset(config);
     gui.clearGenomeEditResult();
-    const config = buildConfig();
-    runtime.reset(config);
-    gui.resetAnalysis();
-    renderer.invalidateVisualState();
-    window.history.replaceState(null, "", seedUrl(config.seed).toString());
-    if (interaction) interaction.clearSelection();
-    renderer.updateFromRuntime(runtime);
-    renderer.fitView({ saveState: true });
-    renderer.render();
-    updateGui();
+    gui.forceRefreshDetails();
+    try { await created; }
+    catch (error) {
+        if (client.ready && !(error instanceof MicrocosmStaleError)) drawnEpoch = client.epoch;
+        throw error;
+    }
+    gui.setStatus("");
 };
 
-const stepOnce = () => {
-    if (!runtime || !renderer) return;
+const resetWorld = async () => {
+    if (!client || !renderer) return;
     gui.clearError();
-    paused = true;
-    renderer.setPausedVisualState(paused);
-    gui.setPaused(paused);
-    stepRuntime(1);
-    runtime.refreshStats();
-    renderer.updateFromRuntime(runtime);
-    renderer.render();
-    updateGui();
+    const config = buildConfig();
+    await startWorld(config);
+    window.history.replaceState(null, "", seedUrl(config.seed).toString());
 };
 
 const setPaused = (value) => {
     paused = !!value;
     if (renderer) renderer.setPausedVisualState(paused);
     gui.setPaused(paused);
-    try {
-        if (runtime && runtime.ready) runtime.refreshStats();
-        updateGui();
-    } catch (error) { gui.setError(error); }
+    updateRunning();
+    requestGuiUpdate();
+};
+
+const stepOnce = () => {
+    if (!client || !client.ready) return;
+    gui.clearError();
+    setPaused(true);
+    client.step();
 };
 
 const applyDisplayMode = (mode) => {
     if (!renderer) return;
     gui.clearError();
     renderer.setDisplayMode(mode);
-    if (runtime && runtime.ready) renderOnce();
+    requestGuiUpdate();
 };
 
 const renderStartupInfoMath = () => {
@@ -223,52 +186,65 @@ if (startupInfoUI.modal) {
 if (startupInfoUI.closeButton) startupInfoUI.closeButton.addEventListener("click", () => closeStartupInfoModal());
 if (startupInfoUI.openButton) startupInfoUI.openButton.addEventListener("click", () => openStartupInfoModal());
 
-const frame = () => {
+const sendViewChange = () => {
+    const view = renderer.takeViewChange();
+    if (view) client.setView(view);
+};
+
+const restartRateSample = (nowMs) => { rateSample = { ms: nowMs, tick: drawnTick, frames: 0 }; };
+
+const drawNewFrame = (nowMs) => {
+    const next = client.takeFrame();
+    if (!next) return;
+    try { renderer.updateFromFrame(next); }
+    finally { client.releaseFrame(next); }
+    drawnTick = next.tick;
+    if (next.epoch !== drawnEpoch) {
+        drawnEpoch = next.epoch;
+        gui.resetAnalysis();
+        renderer.fitView({ saveState: true });
+        tpsValue = 0;
+        restartRateSample(nowMs);
+        requestGuiUpdate();
+    }
+    if (paused && next.stats) requestGuiUpdate();
+};
+
+const frame = (nowMs) => {
     animationFrameId = requestAnimationFrame(frame);
-    if (!runtime || !runtime.ready || !renderer) return;
-    const nowMs = performance.now();
-    let frameElapsedMs = nowMs - lastWallTimeMs;
-    lastWallTimeMs = nowMs;
-    if (frameElapsedMs > 200) frameElapsedMs = 200;
+    const elapsedMs = Math.min(200, nowMs - lastFrameMs);
+    lastFrameMs = nowMs;
     try {
-        if (!paused) {
-            accumulatorMs += frameElapsedMs;
-            const maxAccumulatedMs = STEP_MS * MAX_STEPS_PER_FRAME;
-            if (accumulatorMs > maxAccumulatedMs) accumulatorMs = maxAccumulatedMs;
-            const steps = stepWithinBudget();
-            if (steps > 0) {
-                runtime.refreshRenderBuffers();
-                tpsTicks += steps;
-                renderer.updateFromRuntime(runtime);
-            }
-        } else accumulatorMs = 0;
-        renderer.render(frameElapsedMs / 1000);
+        sendViewChange();
+        drawNewFrame(nowMs);
+        if (!renderer.hasWorld) return;
+        renderer.render(elapsedMs / 1000);
+        rateSample.frames++;
+        const sampleMs = nowMs - rateSample.ms;
+        if (sampleMs >= RATE_SAMPLE_INTERVAL_MS) {
+            fpsValue = rateSample.frames * 1000 / sampleMs;
+            tpsValue = (drawnTick - rateSample.tick) * 1000 / sampleMs;
+            restartRateSample(nowMs);
+        }
+        if (nowMs - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS) {
+            lastHudUpdateMs = nowMs;
+            interaction.refreshSelection();
+            requestGuiUpdate();
+        }
+        if (guiStale) updateGui();
+        else if (hoverStale) {
+            hoverStale = false;
+            gui.updateHover(interaction);
+        }
     } catch (error) {
         setPaused(true);
         gui.setError(error);
     }
-    fpsFrames++;
-    if (nowMs - fpsLastSampleMs >= 500) {
-        fpsValue = (fpsFrames * 1000) / (nowMs - fpsLastSampleMs);
-        fpsFrames = 0;
-        fpsLastSampleMs = nowMs;
-    }
-    if (nowMs - tpsLastSampleMs >= 500) {
-        tpsValue = (tpsTicks * 1000) / (nowMs - tpsLastSampleMs);
-        tpsTicks = 0;
-        tpsLastSampleMs = nowMs;
-    }
-    if (nowMs - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS) {
-        try {
-            if (!paused) runtime.refreshStats();
-            if (interaction) interaction.refreshSelection();
-            updateGui();
-        } catch (error) {
-            setPaused(true);
-            gui.setError(error);
-        }
-        lastHudUpdateMs = nowMs;
-    }
+};
+
+const handleVisibilityChange = () => {
+    updateRunning();
+    if (!document.hidden) restartRateSample(performance.now());
 };
 
 const init = async () => {
@@ -282,70 +258,72 @@ const init = async () => {
             canvas: gui.canvas,
             displayMode: gui.displayMode
         });
-        runtime = await MicrocosmRuntime.create({
-            WasmGPU,
-            wasmUrl: new URL("./rust/microcosm.wasm", import.meta.url),
-            config: buildConfig()
+        client = new MicrocosmClient({
+            view: renderer.view,
+            onFatal: (error) => { setPaused(true); gui.setError(error); }
         });
         interaction = MicrocosmInteraction.create({
-            runtime,
+            client,
             renderer,
             canvas: gui.canvas,
             mode: gui.mode,
             brush: gui.brushOptions,
             genomePatch: () => gui.genomeBrushPatchDraft,
-            onError: (error) => gui.setError(error),
-            onChange: () => updateInteractionVisuals(),
+            onError: reportError,
+            onChange: requestGuiUpdate,
+            onHover: requestHoverUpdate,
             onMutation: (event) => {
-                if (event && event.type === "genome-brush") gui.setGenomeEditResult(event.result);
-                if (event && event.type === "genome-brush") gui.forceRefreshDetails();
-                updateInteractionVisuals();
+                if (event.type === "genome-brush") {
+                    gui.setGenomeEditResult(event.result);
+                    gui.forceRefreshDetails();
+                }
+                requestGuiUpdate();
             }
         });
         gui.setBrushOptions(interaction.brush);
-        renderer.updateFromRuntime(runtime);
-        renderer.fitView({ saveState: true });
-        renderer.render();
-        gui.setStatus("");
         gui.setPaused(paused);
-        updateGui();
-        lastWallTimeMs = performance.now();
+        updateRunning();
         animationFrameId = requestAnimationFrame(frame);
     } catch (error) {
         if (interaction) { interaction.destroy(); interaction = null; }
-        if (runtime) { runtime.destroy(); runtime = null; }
+        if (client) { client.destroy(); client = null; }
         if (renderer) { renderer.destroy(); renderer = null; }
         gui.setError(error);
+        return;
     }
+    await guarded(startWorld)(buildConfig());
 };
 
 gui.bindControls({
-    pause: () => setPaused(!paused),
-    step: () => { try { stepOnce(); } catch (error) { gui.setError(error); } },
-    reset: () => { try { resetRuntime(); } catch (error) { gui.setError(error); } },
-    info: () => { try { openStartupInfoModal(); } catch (error) { gui.setError(error); } },
-    displayMode: (mode) => { try { applyDisplayMode(mode); } catch (error) { gui.setError(error); } },
-    mode: (mode) => { try { if (interaction) interaction.setMode(mode); } catch (error) { gui.setError(error); } },
-    brush: (options) => { try { if (interaction) interaction.setBrushOptions(options); } catch (error) { gui.setError(error); } },
-    brushPreview: (options) => { try { if (interaction) interaction.setBrushOptions(options); } catch (error) { gui.setError(error); } },
-    clearSelection: () => { try { if (interaction) interaction.clearSelection(); } catch (error) { gui.setError(error); } },
-    clearLineage: () => { try { if (interaction) interaction.clearLineageSelection(); } catch (error) { gui.setError(error); } },
-    refreshDetails: () => { try { updateGui(); } catch (error) { gui.setError(error); } },
-    fitView: () => { try { if (renderer) { renderer.fitView({ saveState: true }); renderer.render(); updateGui(); } } catch (error) { gui.setError(error); } },
-    fullscreen: () => { toggleCanvasFullscreen().catch((error) => gui.setError(error)); },
-    applyGenomePatch: (patch) => { try { applySelectedGenomePatch(patch); } catch (error) { gui.setError(error); } },
-    applyGenomeBrush: (patch) => { try { applyGenomeBrushAtSelection(patch); } catch (error) { gui.setError(error); } },
-    selectLineage: (lineageId) => { try { if (interaction) interaction.selectLineage(lineageId); } catch (error) { gui.setError(error); } }
+    pause: guarded(() => setPaused(!paused)),
+    step: guarded(stepOnce),
+    reset: guarded(resetWorld),
+    info: guarded(openStartupInfoModal),
+    displayMode: guarded(applyDisplayMode),
+    mode: guarded((mode) => { if (interaction) interaction.setMode(mode); }),
+    brush: guarded((options) => { if (interaction) interaction.setBrushOptions(options); }),
+    brushPreview: guarded((options) => { if (interaction) interaction.setBrushOptions(options); }),
+    clearSelection: guarded(() => { if (interaction) interaction.clearSelection(); }),
+    clearLineage: guarded(() => { if (interaction) interaction.clearLineageSelection(); }),
+    refreshDetails: requestGuiUpdate,
+    detailsLoaded: requestGuiUpdate,
+    fitView: guarded(() => { if (renderer) renderer.fitView({ saveState: true }); }),
+    fullscreen: guarded(toggleCanvasFullscreen),
+    applyGenomePatch: guarded(applySelectedGenomePatch),
+    applyGenomeBrush: guarded(applyGenomeBrushAtSelection),
+    selectLineage: guarded((lineageId) => { if (interaction) interaction.selectLineage(lineageId); })
 });
 
 document.addEventListener("fullscreenchange", handleFullscreenChange);
+document.addEventListener("visibilitychange", handleVisibilityChange);
 
 window.addEventListener("beforeunload", () => {
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
     if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
     if (interaction) interaction.destroy();
     if (renderer) renderer.destroy();
-    if (runtime) runtime.destroy();
+    if (client) client.destroy();
 });
 
 init();

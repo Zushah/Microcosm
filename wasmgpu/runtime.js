@@ -1,4 +1,4 @@
-import { createMicrocosmBridge, REQUIRED_MICROCOSM_EXPORTS } from "./bridge.js";
+import { createMicrocosmBridge } from "./bridge.js";
 import { TILE_VIEW_KEYS } from "./colors.js";
 
 const STATUS = Object.freeze({
@@ -21,26 +21,17 @@ const STATUS_LABELS = Object.freeze({
     [STATUS.ALLOC_ERROR]: "allocation error"
 });
 
-const TILE_VIEW_DEFINITION = Object.freeze({ key: "tileField", ptr: "microcosm_tile_field_ptr", length: "microcosm_tile_count", dtype: "f32", name: "microcosm.tile_field" });
-
-const CELL_VIEW_DEFINITIONS = Object.freeze([
-    { key: "cellId", ptr: "microcosm_cell_id_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_id" },
-    { key: "cellPointData", ptr: "microcosm_cell_point_data_ptr", length: "microcosm_cell_point_data_len", dtype: "f32", name: "microcosm.cell_point_data" },
-    { key: "cellRotationData", ptr: "microcosm_cell_rotation_data_ptr", length: "microcosm_cell_rotation_data_len", dtype: "f32", name: "microcosm.cell_rotation_data" },
-    { key: "cellScaleData", ptr: "microcosm_cell_scale_data_ptr", length: "microcosm_cell_scale_data_len", dtype: "f32", name: "microcosm.cell_scale_data" },
-    { key: "cellRgba", ptr: "microcosm_cell_rgba_ptr", length: "microcosm_cell_rgba_len", dtype: "f32", name: "microcosm.cell_rgba" },
-    { key: "cellRadius", ptr: "microcosm_cell_radius_ptr", length: "microcosm_cell_count", dtype: "f32", name: "microcosm.cell_radius" },
-    { key: "cellEnergy", ptr: "microcosm_cell_energy_ptr", length: "microcosm_cell_count", dtype: "f32", name: "microcosm.cell_energy" },
-    { key: "cellLineage", ptr: "microcosm_cell_lineage_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_lineage" },
-    { key: "cellFlags", ptr: "microcosm_cell_flags_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_flags" },
-    { key: "cellEnzymeCount", ptr: "microcosm_cell_enzyme_count_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_enzyme_count" },
-    { key: "cellGeneration", ptr: "microcosm_cell_generation_ptr", length: "microcosm_cell_count", dtype: "u32", name: "microcosm.cell_generation" },
-    { key: "cellAgeSeconds", ptr: "microcosm_cell_age_seconds_ptr", length: "microcosm_cell_count", dtype: "f32", name: "microcosm.cell_age_seconds" }
-]);
-
-const VIEW_DEFINITIONS = Object.freeze([TILE_VIEW_DEFINITION, ...CELL_VIEW_DEFINITIONS]);
-
-const PACKED_CELL_VIEW_KEYS = new Set(["cellPointData", "cellRotationData", "cellScaleData", "cellRgba"]);
+const ARRAY_DEFINITIONS = Object.freeze({
+    tileField: { type: Float32Array, ptr: "tileFieldPtr", length: "tileCount" },
+    cellPointData: { type: Float32Array, ptr: "cellPointDataPtr", length: "cellPointDataLen" },
+    cellScaleData: { type: Float32Array, ptr: "cellScaleDataPtr", length: "cellScaleDataLen" },
+    cellRgba: { type: Float32Array, ptr: "cellRgbaPtr", length: "cellRgbaLen" },
+    cellRadius: { type: Float32Array, ptr: "cellRadiusPtr", length: "cellCount" },
+    cellEnergy: { type: Float32Array, ptr: "cellEnergyPtr", length: "cellCount" },
+    cellAgeSeconds: { type: Float32Array, ptr: "cellAgeSecondsPtr", length: "cellCount" },
+    cellEnzymeCount: { type: Uint32Array, ptr: "cellEnzymeCountPtr", length: "cellCount" },
+    cellGeneration: { type: Uint32Array, ptr: "cellGenerationPtr", length: "cellCount" }
+});
 
 const DISPLAY_MODE_IDS = Object.freeze(Object.fromEntries(TILE_VIEW_KEYS.map((key, index) => [key, index])));
 
@@ -218,12 +209,10 @@ export class MicrocosmRuntime {
 
     constructor(bridge, options = {}) {
         this.bridge = bridge;
-        this.module = bridge.module;
         this.memory = bridge.memory;
         this._handle = 0;
         this._ready = false;
         this._destroyed = false;
-        this._views = Object.create(null);
         this._stats = null;
         this._version = "";
         this._abiVersion = "";
@@ -265,14 +254,9 @@ export class MicrocosmRuntime {
         return this.ready ? Number(this._functions.cellCount(this._handle)) : 0;
     }
 
-    get views() {
-        return this._views;
-    }
-
     validateAbi() {
-        REQUIRED_MICROCOSM_EXPORTS.forEach((name) => this.bridge.getExport(name));
-        this._version = this.readExportedString("microcosm_version_ptr", "microcosm_version_len", "microcosm.version");
-        this._abiVersion = this.readExportedString("microcosm_abi_version_ptr", "microcosm_abi_version_len", "microcosm.abi_version");
+        this._version = this.readString(this._functions.versionPtr, this._functions.versionLen);
+        this._abiVersion = this.readString(this._functions.abiVersionPtr, this._functions.abiVersionLen);
         if (this._validateStatsSize) if (Number(this._functions.statsSize()) !== WASM_STATS_LAYOUT.byteLength) throw new Error(`Microcosm WasmStats layout mismatch: Rust reports ${Number(this._functions.statsSize())} bytes, JavaScript expects ${WASM_STATS_LAYOUT.byteLength} bytes.`);
     }
 
@@ -284,36 +268,26 @@ export class MicrocosmRuntime {
         if (handle === 0) throw new Error(`microcosm_create failed: ${this.readLastError() || "no Rust error was provided"}`);
         this._handle = handle;
         this._ready = true;
-        this.createViews();
-        this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return this;
     }
 
-    step(ticks = 1, options = {}) {
+    step(ticks = 1) {
         this.assertReady();
         const count = Math.max(0, Number(ticks) | 0);
         if (count > 0) this.assertStatus(readUintStatus(this._functions.stepNoStats(this._handle, count)), "microcosm_step_no_stats");
-        if (options.refresh !== false) this.refreshRenderBuffers();
-        return this._stats;
     }
 
     refreshRenderBuffers() {
         this.assertReady();
         const status = readUintStatus(this._functions.refreshRenderBuffers(this._handle));
         this.assertStatus(status, "microcosm_refresh_render_buffers");
-        this.refreshViews();
-        this._renderEpoch = Number(this._functions.renderEpoch(this._handle)) >>> 0;
+        this._syncRenderEpoch();
     }
 
     refreshStats() {
         this.assertReady();
         this.assertStatus(readUintStatus(this._functions.refreshStats(this._handle)), "microcosm_refresh_stats");
-        this._stats = this.decodeStats();
-        return this._stats;
-    }
-
-    refreshAfterStatsChange() {
-        this.refreshRenderBuffers();
         this._stats = this.decodeStats();
         return this._stats;
     }
@@ -328,15 +302,18 @@ export class MicrocosmRuntime {
         if (selectedCell !== null) flags |= VISUAL_FLAGS.selectedCell;
         const status = readUintStatus(this._functions.setRenderView(this._handle, displayMode, flags, selectedLineage ?? 0, selectedCell ?? 0));
         this.assertStatus(status, "microcosm_set_render_view");
-        this._views.tileField?.refresh();
-        this._views.cellRgba?.refresh();
-        return this._views.tileField;
+        this._syncRenderEpoch();
     }
 
-    refreshViews() {
+    array(key) {
         this.assertReady();
-        for (const view of Object.values(this._views)) view.refresh();
-        return this._views;
+        const definition = ARRAY_DEFINITIONS[key];
+        if (!definition) throw new Error(`Unknown Microcosm array: ${key}`);
+        const length = Number(this._functions[definition.length](this._handle)) >>> 0;
+        if (length === 0) return new definition.type(0);
+        const ptr = Number(this._functions[definition.ptr](this._handle)) >>> 0;
+        if (ptr === 0) throw new Error(`Microcosm array ${key} has a null pointer.`);
+        return new definition.type(this.memory.buffer, ptr, length);
     }
 
     reset(config = {}) {
@@ -344,7 +321,7 @@ export class MicrocosmRuntime {
         if (!this.ready) return this.createWorld(config);
         const status = this.withConfigBytes(config, (ptr, len) => readUintStatus(this._functions.reset(this._handle, ptr, len)));
         this.assertStatus(status, "microcosm_reset");
-        this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return this;
     }
 
@@ -353,20 +330,19 @@ export class MicrocosmRuntime {
         this._handle = 0;
         this._ready = false;
         this._destroyed = true;
-        this._views = Object.create(null);
         this._stats = null;
         this._renderEpoch = 0;
     }
 
     readLastError() {
-        try { if (Number(this._functions.lastErrorLen()) <= 0) return ""; return this.readExportedString("microcosm_last_error_ptr", "microcosm_last_error_len", "microcosm.last_error"); }
+        try { if (Number(this._functions.lastErrorLen()) <= 0) return ""; return this.readString(this._functions.lastErrorPtr, this._functions.lastErrorLen); }
         catch (error) { return `failed to read Rust last error: ${error.message}`; }
     }
 
     readQueryResult(label = "microcosm.query_result") {
         const length = Number(this._functions.queryResultLen());
         if (length <= 0) throw new Error(`${label} returned an empty payload.`);
-        const text = this.readExportedString("microcosm_query_result_ptr", "microcosm_query_result_len", label);
+        const text = this.readString(this._functions.queryResultPtr, this._functions.queryResultLen);
         try { return JSON.parse(text); }
         catch (error) { throw new Error(`${label} returned invalid JSON: ${error.message}`); }
     }
@@ -440,23 +416,23 @@ export class MicrocosmRuntime {
         return this.readQueryResult("microcosm.list_lineages");
     }
 
-    setTileEnval(x, y, value, options = {}) {
+    setTileEnval(x, y, value) {
         this.assertReady();
         const status = readUintStatus(this._functions.setTileEnval(this._handle, Number(x) >>> 0, Number(y) >>> 0, Number(value)));
         this.assertStatus(status, "microcosm_set_tile_enval");
-        if (options.refresh !== false) this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return this._stats;
     }
 
-    adjustTileEnval(x, y, delta, options = {}) {
+    adjustTileEnval(x, y, delta) {
         this.assertReady();
         const status = readUintStatus(this._functions.adjustTileEnval(this._handle, Number(x) >>> 0, Number(y) >>> 0, Number(delta)));
         this.assertStatus(status, "microcosm_adjust_tile_enval");
-        if (options.refresh !== false) this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return this._stats;
     }
 
-    applyEnvalBrush(centerX, centerY, brushWidth, brushHeight, delta, options = {}) {
+    applyEnvalBrush(centerX, centerY, brushWidth, brushHeight, delta) {
         this.assertReady();
         const width = Math.max(1, Number(brushWidth) | 0);
         const height = Math.max(1, Number(brushHeight) | 0);
@@ -467,11 +443,11 @@ export class MicrocosmRuntime {
             Number(delta)
         ));
         this.assertStatus(status, "microcosm_brush_enval_rect");
-        if (options.refresh !== false) this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return this._stats;
     }
 
-    applyCellGenomePatch(cellId, patch, options = {}) {
+    applyCellGenomePatch(cellId, patch) {
         this.assertReady();
         const id = Math.max(0, Number(cellId) | 0);
         const result = this.withJsonBytes(patch, "genome patch", (ptr, len) => {
@@ -479,11 +455,11 @@ export class MicrocosmRuntime {
             this.assertStatus(status, "microcosm_apply_cell_genome_patch");
             return this.readQueryResult("microcosm.apply_cell_genome_patch");
         });
-        if (options.refresh !== false) this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return result;
     }
 
-    applyGenomeBrush(centerX, centerY, brushWidth, brushHeight, patch, options = {}) {
+    applyGenomeBrush(centerX, centerY, brushWidth, brushHeight, patch) {
         this.assertReady();
         const width = Math.max(1, Number(brushWidth) | 0);
         const height = Math.max(1, Number(brushHeight) | 0);
@@ -497,29 +473,17 @@ export class MicrocosmRuntime {
             this.assertStatus(status, "microcosm_apply_genome_brush");
             return this.readQueryResult("microcosm.apply_genome_brush");
         });
-        if (options.refresh !== false) this.refreshAfterStatsChange();
+        this._syncAfterChange();
         return result;
     }
 
-    viewDiagnostics() {
-        const expectedTileCount = this.tileCount, expectedCellCount = this.cellCount;
-        return VIEW_DEFINITIONS.map((definition) => {
-            const expectedLength = definition.length === "microcosm_tile_count"
-                ? expectedTileCount
-                : PACKED_CELL_VIEW_KEYS.has(definition.key)
-                    ? expectedCellCount * 4
-                    : expectedCellCount;
-            return ({
-                key: definition.key,
-                name: definition.name,
-                dtype: this._views[definition.key] ? this._views[definition.key].dtype : definition.dtype,
-                ptr: this._views[definition.key] ? this._views[definition.key].ptr : 0,
-                length: this._views[definition.key] ? this._views[definition.key].length : 0,
-                byteLength: this._views[definition.key] ? this._views[definition.key].byteLength : 0,
-                expectedLength,
-                ok: Boolean(this._views[definition.key]) && this._views[definition.key].length === expectedLength && this._views[definition.key].dtype === definition.dtype
-            });
-        });
+    _syncAfterChange() {
+        this._syncRenderEpoch();
+        this._stats = this.decodeStats();
+    }
+
+    _syncRenderEpoch() {
+        this._renderEpoch = Number(this._functions.renderEpoch(this._handle)) >>> 0;
     }
 
     _bindFunctions() {
@@ -559,23 +523,20 @@ export class MicrocosmRuntime {
             applyGenomeBrush: get("microcosm_apply_genome_brush"),
             setTileEnval: get("microcosm_set_tile_enval"),
             adjustTileEnval: get("microcosm_adjust_tile_enval"),
-            brushEnvalRect: get("microcosm_brush_enval_rect")
+            brushEnvalRect: get("microcosm_brush_enval_rect"),
+            tileFieldPtr: get("microcosm_tile_field_ptr"),
+            cellPointDataPtr: get("microcosm_cell_point_data_ptr"),
+            cellPointDataLen: get("microcosm_cell_point_data_len"),
+            cellScaleDataPtr: get("microcosm_cell_scale_data_ptr"),
+            cellScaleDataLen: get("microcosm_cell_scale_data_len"),
+            cellRgbaPtr: get("microcosm_cell_rgba_ptr"),
+            cellRgbaLen: get("microcosm_cell_rgba_len"),
+            cellRadiusPtr: get("microcosm_cell_radius_ptr"),
+            cellEnergyPtr: get("microcosm_cell_energy_ptr"),
+            cellEnzymeCountPtr: get("microcosm_cell_enzyme_count_ptr"),
+            cellGenerationPtr: get("microcosm_cell_generation_ptr"),
+            cellAgeSecondsPtr: get("microcosm_cell_age_seconds_ptr")
         };
-    }
-
-    createViews() {
-        this.assertReady();
-        const views = Object.create(null);
-        for (const definition of VIEW_DEFINITIONS) {
-            views[definition.key] = this.bridge.view({
-                ptr: { export: definition.ptr, args: [this._handle] },
-                length: { export: definition.length, args: [this._handle] },
-                dtype: definition.dtype,
-                name: definition.name
-            });
-        }
-        this._views = views;
-        return views;
     }
 
     decodeStats() {
@@ -583,7 +544,7 @@ export class MicrocosmRuntime {
         const statsPtr = Number(this._functions.statsPtr(this._handle));
         if (statsPtr === 0) throw new Error("microcosm_stats_ptr returned a null pointer.");
         const statsSize = Number(this._functions.statsSize());
-        const dataView = this.bridge.dataView({ ptr: statsPtr, byteLength: statsSize, name: "microcosm.stats" });
+        const dataView = this.bridge.dataView(statsPtr, statsSize);
         const stats = {};
         for (const field of WASM_STATS_LAYOUT.fields) {
             const value = field.read(dataView, field.offset);
@@ -593,8 +554,8 @@ export class MicrocosmRuntime {
         return stats;
     }
 
-    readExportedString(ptrExport, lenExport, name) {
-        return this.bridge.readUtf8({ export: ptrExport }, { export: lenExport }, { name });
+    readString(ptrFunction, lengthFunction) {
+        return this.bridge.readUtf8(Number(ptrFunction()) >>> 0, Number(lengthFunction()) >>> 0);
     }
 
     withConfigBytes(config, callback) {
@@ -634,7 +595,3 @@ export class MicrocosmRuntime {
         if (this._destroyed) throw new Error("MicrocosmRuntime has been destroyed.");
     }
 }
-
-export const MicrocosmStatus = STATUS;
-export const MicrocosmViewDefinitions = VIEW_DEFINITIONS;
-export const MicrocosmStatsLayout = WASM_STATS_LAYOUT;

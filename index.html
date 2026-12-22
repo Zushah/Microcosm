@@ -30,7 +30,7 @@ https://www.github.com/Zushah/Microcosm
                 </header>
                 <div class="controls">
                     <label class="field">
-                        <span>Seed</span>
+                        <span>Seed (<a href="#" id="randomizeSeed">randomize</a>)</span>
                         <input id="seedInput" type="text" spellcheck="false" autocomplete="off" placeholder="42">
                     </label>
                     <label class="field">
@@ -78,10 +78,6 @@ https://www.github.com/Zushah/Microcosm
                             <p class="smallNote" id="analysisSummary"></p>
                         </div>
                     </details>
-                </section>
-                <section class="infoBlock growBlock">
-                    <h2>Render-buffer views</h2>
-                    <div id="views"></div>
                 </section>
             </section>
             <section class="panel detailsPanel">
@@ -242,10 +238,6 @@ https://www.github.com/Zushah/Microcosm
                     <div class="copyButtonRow">
                         <button id="copyTileButton" class="inlineButton" type="button">Copy selected tile JSON</button>
                     </div>
-                </section>
-                <section class="infoBlock memoryBlock">
-                    <h2>Live memory samples</h2>
-                    <div id="samples"></div>
                 </section>
                 <section class="infoBlock errorBlock">
                     <h2>Errors</h2>

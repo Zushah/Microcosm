@@ -63,8 +63,6 @@ pub struct RenderBuffers {
     pub cell_id: Vec<u32>,
     /// Packed glyph positions in scene space: `[x, y, z, _]`.
     pub cell_point_data: Vec<f32>,
-    /// Packed identity quaternions: `[qx, qy, qz, qw]`.
-    pub cell_rotation_data: Vec<f32>,
     /// Packed ellipsoid scales in world units: `[rx, ry, rz, _]`.
     pub cell_scale_data: Vec<f32>,
     /// Packed linear RGBA colors aligned with `cell_point_data`.
@@ -72,7 +70,6 @@ pub struct RenderBuffers {
     pub cell_radius: Vec<f32>,
     pub cell_energy: Vec<f32>,
     pub cell_lineage: Vec<u32>,
-    pub cell_flags: Vec<u32>,
     pub cell_enzyme_count: Vec<u32>,
     pub cell_generation: Vec<u32>,
     pub cell_age_seconds: Vec<f32>,
@@ -96,13 +93,11 @@ impl RenderBuffers {
         self.tile_field.clear();
         self.cell_id.clear();
         self.cell_point_data.clear();
-        self.cell_rotation_data.clear();
         self.cell_scale_data.clear();
         self.cell_rgba.clear();
         self.cell_radius.clear();
         self.cell_energy.clear();
         self.cell_lineage.clear();
-        self.cell_flags.clear();
         self.cell_enzyme_count.clear();
         self.cell_generation.clear();
         self.cell_age_seconds.clear();

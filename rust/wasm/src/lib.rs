@@ -1249,9 +1249,7 @@ macro_rules! ptr_fn {
 
 ptr_fn!(microcosm_tile_field_ptr, tile_field, f32);
 
-ptr_fn!(microcosm_cell_id_ptr, cell_id, u32);
 ptr_fn!(microcosm_cell_point_data_ptr, cell_point_data, f32);
-ptr_fn!(microcosm_cell_rotation_data_ptr, cell_rotation_data, f32);
 ptr_fn!(microcosm_cell_scale_data_ptr, cell_scale_data, f32);
 ptr_fn!(microcosm_cell_rgba_ptr, cell_rgba, f32);
 ptr_fn!(microcosm_cell_radius_ptr, cell_radius, f32);
@@ -1262,17 +1260,6 @@ pub extern "C" fn microcosm_cell_point_data_len(handle: u32) -> u32 {
         Ok(runtime) => runtime
             .instance(handle)
             .map(|instance| clamp_usize_to_u32(instance.render_buffers.cell_point_data.len()))
-            .unwrap_or(0),
-        Err(_) => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn microcosm_cell_rotation_data_len(handle: u32) -> u32 {
-    match lock_runtime() {
-        Ok(runtime) => runtime
-            .instance(handle)
-            .map(|instance| clamp_usize_to_u32(instance.render_buffers.cell_rotation_data.len()))
             .unwrap_or(0),
         Err(_) => 0,
     }
@@ -1300,8 +1287,6 @@ pub extern "C" fn microcosm_cell_rgba_len(handle: u32) -> u32 {
     }
 }
 ptr_fn!(microcosm_cell_energy_ptr, cell_energy, f32);
-ptr_fn!(microcosm_cell_lineage_ptr, cell_lineage, u32);
-ptr_fn!(microcosm_cell_flags_ptr, cell_flags, u32);
 ptr_fn!(microcosm_cell_enzyme_count_ptr, cell_enzyme_count, u32);
 ptr_fn!(microcosm_cell_generation_ptr, cell_generation, u32);
 ptr_fn!(microcosm_cell_age_seconds_ptr, cell_age_seconds, f32);
