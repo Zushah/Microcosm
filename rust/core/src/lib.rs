@@ -22,13 +22,13 @@ pub use chem::{
 pub use config::{
     CellBodyConfig, CellMotionConfig, Config, ConfigError, DEFAULT_ELEMENT_FIELD_AMOUNTS,
     DEFAULT_ELEMENT_FIELD_DIFFUSIVITIES, DEFAULT_MEMBRANE_PERMEABILITY, ElementFieldConfig,
-    EnvalLandscapeConfig, EnvalRechargeConfig, SurfaceConfig,
+    EnvalLandscapeConfig, EnvalRechargeConfig, MutationConfig, SurfaceConfig,
 };
 pub use environment::{ENVAL_PER_RECHARGE_ENERGY, RechargeOutcome};
 pub use genome::{
-    CatalystError, ENVAL_OPTIMUM_MUTATION_SIGMA, ENZYME_GENE_NAMES, Enzyme, EnzymeFieldPatch,
-    EnzymePatchOperation, GENOME_GENE_NAMES, GENOME_PATCH_SCHEMA, Genome, GenomeFieldPatch,
-    GenomePatch, GenomePatchError, LineageId, MAX_CELL_ENZYMES, MIN_CELL_ENZYMES,
+    CatalystError, ENZYME_GENE_NAMES, Enzyme, EnzymeFieldPatch, EnzymePatchOperation,
+    GENOME_PATCH_SCHEMA, Genome, GenomePatch, GenomePatchError, LineageId, MAX_CELL_ENZYMES,
+    MIN_CELL_ENZYMES,
 };
 pub use interaction::Contact;
 pub use render_buffers::{RenderBuffers, RenderDisplayMode, RenderVisualState};

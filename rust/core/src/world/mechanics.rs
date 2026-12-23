@@ -211,7 +211,7 @@ impl World {
                 position: cell.position,
                 radius: cell.radius,
                 tile: canonical_tile(cell.position, width, height) as u32,
-                lineage: cell.lineage_id.raw(),
+                lineage: cell.lineage_id().raw(),
                 id: cell.id,
             }
         }));

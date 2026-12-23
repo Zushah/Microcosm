@@ -404,7 +404,7 @@ impl World {
             buffers.cell_energy.push(cell.energy as f32);
             buffers
                 .cell_lineage
-                .push(cell.lineage_id.raw().min(u64::from(u32::MAX)) as u32);
+                .push(cell.lineage_id().raw().min(u64::from(u32::MAX)) as u32);
             buffers
                 .cell_enzyme_count
                 .push(cell.genome.enzymes.len().min(u32::MAX as usize) as u32);

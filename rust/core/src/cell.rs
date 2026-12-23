@@ -98,12 +98,10 @@ pub struct Cell {
     pub radius: f32,
     pub energy: f64,
     pub genome: Genome,
-    pub lineage_id: LineageId,
     pub internal_elements: ElementAmounts,
     pub body: ElementAmounts,
     pub boundary: ElementAmounts,
     pub birth_sim_time: f64,
-    pub maintenance_cost_per_area: f64,
     pub last_digested_tick: Option<u64>,
     pub generation: u32,
 }
@@ -118,8 +116,6 @@ impl Cell {
         boundary: ElementAmounts,
         body_density: f32,
     ) -> Self {
-        let lineage_id = genome.lineage_id;
-        let maintenance_cost_per_area = genome.maintenance_cost_per_area;
         Self {
             id: CellId(usize::MAX),
             position,
@@ -128,13 +124,16 @@ impl Cell {
             boundary,
             energy,
             genome,
-            lineage_id,
             internal_elements: ElementAmounts::ZERO,
             birth_sim_time,
-            maintenance_cost_per_area,
             last_digested_tick: None,
             generation: 0,
         }
+    }
+
+    #[inline]
+    pub fn lineage_id(&self) -> LineageId {
+        self.genome.lineage_id
     }
 
     #[inline]

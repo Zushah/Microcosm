@@ -2,7 +2,7 @@ use crate::cell::Cell;
 use crate::chem::ElementAmounts;
 use crate::config::{
     CellBodyConfig, CellMotionConfig, Config, ElementFieldConfig, EnvalLandscapeConfig,
-    EnvalRechargeConfig, SurfaceConfig,
+    EnvalRechargeConfig, MutationConfig, SurfaceConfig,
 };
 use crate::genome::{Enzyme, Genome};
 use crate::stats::{EnergyLedger, EnvalLedger, InteractionCounters, ReactionCounters};
@@ -108,10 +108,12 @@ impl Fingerprint {
             element_fields,
             membrane_permeability,
             catalyst_upkeep_per_sec,
+            maintenance_per_area_per_sec,
             enval_landscape,
             enval_recharge,
             cell_motion,
             surface,
+            mutation,
         } = config;
         let CellBodyConfig {
             body_density,
@@ -148,6 +150,7 @@ impl Fingerprint {
         self.f32(*heterogeneity_scale);
         self.f32(*membrane_permeability);
         self.f64(*catalyst_upkeep_per_sec);
+        self.f64(*maintenance_per_area_per_sec);
         let EnvalLandscapeConfig {
             magnitude,
             scale,
@@ -162,6 +165,9 @@ impl Fingerprint {
         self.f32(*diffusivity);
         let SurfaceConfig { contact_gap } = surface;
         self.f32(*contact_gap);
+        let MutationConfig { rate, step } = mutation;
+        self.f32(*rate);
+        self.f64(*step);
     }
 
     pub(crate) fn cell(&mut self, cell: &Cell) {
@@ -171,12 +177,10 @@ impl Fingerprint {
             radius,
             energy,
             genome,
-            lineage_id,
             internal_elements,
             body,
             boundary,
             birth_sim_time,
-            maintenance_cost_per_area,
             last_digested_tick,
             generation: _,
         } = cell;
@@ -186,28 +190,22 @@ impl Fingerprint {
         self.f32(*radius);
         self.f64(*energy);
         self.genome(genome);
-        self.u64(lineage_id.raw());
         self.amounts(internal_elements);
         self.amounts(body);
         self.amounts(boundary);
         self.f64(*birth_sim_time);
-        self.f64(*maintenance_cost_per_area);
         self.optional_u64(*last_digested_tick);
     }
 
     fn genome(&mut self, genome: &Genome) {
         let Genome {
             enzymes,
-            mutation_rate,
-            maintenance_cost_per_area,
             lineage_id,
         } = genome;
         self.usize(enzymes.len());
         for enzyme in enzymes {
             self.enzyme(enzyme);
         }
-        self.f32(*mutation_rate);
-        self.f64(*maintenance_cost_per_area);
         self.u64(lineage_id.raw());
     }
 

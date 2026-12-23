@@ -141,7 +141,7 @@ impl World {
         let area = cell.area(cell_body.body_density);
         cell.radius = (area / std::f64::consts::PI).sqrt() as f32;
         let radius = cell.radius;
-        let maintenance_loss = (cell.maintenance_cost_per_area * area
+        let maintenance_loss = (self.config.maintenance_per_area_per_sec * area
             + self.config.catalyst_upkeep_per_sec * enzymes.len() as f64)
             * dt_seconds;
         cell.genome.enzymes = enzymes;
@@ -441,10 +441,10 @@ impl World {
             digested += f64::from(consumed.min(before));
         }
         target_cell.last_digested_tick = Some(self.tick_count);
-        let target_lineage = target_cell.lineage_id;
+        let target_lineage = target_cell.lineage_id();
         self.interaction_counters.cell_surface_extent += f64::from(flux.executed_extent_f32());
         self.interaction_counters.boundary_digested += digested;
-        if target_lineage != self.cells.at_slot(context.slot).lineage_id {
+        if target_lineage != self.cells.at_slot(context.slot).lineage_id() {
             self.interaction_counters.cross_lineage_boundary_digested += digested;
         }
         self.apply_reaction_outcome(
@@ -556,9 +556,9 @@ impl World {
         let angle = self.rng.range(0.0, std::f32::consts::TAU);
         let axis = Position::new(angle.cos(), angle.sin());
         let old_position = parent.position;
-        let lineage = parent.lineage_id;
+        let lineage = parent.lineage_id();
         let generation = parent.generation.saturating_add(1);
-        let genome = parent.genome.mutate(&mut self.rng);
+        let genome = parent.genome.mutate(self.config.mutation, &mut self.rng);
         let child_energy = parent.energy * fraction;
         let mut body = ElementAmounts::ZERO;
         let mut boundary = ElementAmounts::ZERO;
@@ -623,7 +623,7 @@ impl World {
             .expect("active cell position must support conservative death release");
         let cell = self.remove_live_cell(cell_id);
         self.energy_ledger.death_loss += cell.energy;
-        self.record_lineage_death(cell.lineage_id);
+        self.record_lineage_death(cell.lineage_id());
         self.death_count = self.death_count.saturating_add(1);
         self.operation_counters.cell_deaths = self.operation_counters.cell_deaths.saturating_add(1);
     }

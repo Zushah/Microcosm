@@ -127,7 +127,7 @@ impl World {
         let mut actual_lineage_population = BTreeMap::<LineageId, u64>::new();
         for cell in self.cells.iter() {
             *actual_lineage_population
-                .entry(cell.lineage_id)
+                .entry(cell.lineage_id())
                 .or_default() += 1;
         }
         for (lineage_id, counters) in &self.lineage_counters {

@@ -33,7 +33,7 @@ fn fission_splits_a_cell_into_touching_daughters_of_one_lineage() {
         let newborn = newborns[0];
         let gap = world
             .cells()
-            .filter(|cell| cell.id != newborn.id && cell.lineage_id == newborn.lineage_id)
+            .filter(|cell| cell.id != newborn.id && cell.lineage_id() == newborn.lineage_id())
             .map(|sibling| {
                 (toroidal_distance(newborn.position, sibling.position, width, height)
                     - newborn.radius

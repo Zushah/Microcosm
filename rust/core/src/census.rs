@@ -45,7 +45,6 @@ pub struct Census {
     pub generation: Option<Spread>,
 
     pub enzyme_genes: Vec<GeneSpread>,
-    pub genome_genes: Vec<GeneSpread>,
 
     pub enzymes_per_genome: Option<Spread>,
     pub stoichiometric_entries_per_enzyme: Option<Spread>,

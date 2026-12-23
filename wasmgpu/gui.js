@@ -20,8 +20,7 @@ const LINEAGE_LIST_REFRESH_INTERVAL_MS = 5000;
 const DETAIL_KINDS = Object.freeze(["cell", "lineage", "lineageList"]);
 const CELL_FLUX_LIMIT = 24;
 const LINEAGE_LIST_LIMIT = 32;
-const GENOME_PATCH_SCHEMA = "microcosm.genome_patch.v6";
-const INTEGER_GENOME_FIELDS = new Set();
+const GENOME_PATCH_SCHEMA = "microcosm.genome_patch.v7";
 const INTEGER_ENZYME_FIELDS = new Set();
 
 const ANALYSIS_SAMPLE_TICKS = 100;
@@ -141,8 +140,6 @@ export class MicrocosmGUI {
             useSelectedGenomeButton: root.getElementById("useSelectedGenomeButton"),
             applyGenomePatchButton: root.getElementById("applyGenomePatchButton"),
             applyGenomeBrushButton: root.getElementById("applyGenomeBrushButton"),
-            genomeEditField: root.getElementById("genomeEditField"),
-            genomeEditValue: root.getElementById("genomeEditValue"),
             enzymeEditOp: root.getElementById("enzymeEditOp"),
             enzymeEditIndex: root.getElementById("enzymeEditIndex"),
             enzymeEditReactants: root.getElementById("enzymeEditReactants"),
@@ -234,16 +231,9 @@ export class MicrocosmGUI {
 
     get genomePatchDraft() {
         const patch = { schema: GENOME_PATCH_SCHEMA };
-        const genomeField = this.elements.genomeEditField ? this.elements.genomeEditField.value : "";
-        if (genomeField) {
-            const value = this.elements.genomeEditValue ? this.elements.genomeEditValue.value : "";
-            patch.genome = {
-                [genomeField]: parseEditNumber(value, genomeField, INTEGER_GENOME_FIELDS.has(genomeField))
-            };
-        }
         const enzymeOp = this.elements.enzymeEditOp ? this.elements.enzymeEditOp.value : "none";
-        if (enzymeOp !== "none") patch.enzymes = [this.buildEnzymePatchOperation(enzymeOp)];
-        if (!patch.genome && !patch.enzymes) throw new Error("Choose at least one genome or enzyme edit before applying a patch.");
+        if (enzymeOp === "none") throw new Error("Choose an enzyme edit before applying a patch.");
+        patch.enzymes = [this.buildEnzymePatchOperation(enzymeOp)];
         return patch;
     }
 
@@ -379,8 +369,6 @@ export class MicrocosmGUI {
         const detail = this.cellDetailPayload();
         const genome = detail && detail.genome;
         if (!genome) { this.setError(new Error("Select a live cell before loading a genome draft.")); return; }
-        if (this.elements.genomeEditField) this.elements.genomeEditField.value = "mutation_rate";
-        if (this.elements.genomeEditValue) this.elements.genomeEditValue.value = displayValue(genome.mutation_rate);
         const enzymes = Array.isArray(genome.enzymes) ? genome.enzymes : [];
         const enzyme = enzymes[0] || null;
         if (this.elements.enzymeEditOp) this.elements.enzymeEditOp.value = "none";
@@ -865,7 +853,7 @@ export class MicrocosmGUI {
             ["Mean enval optimum", cell.mean_enval_optimum],
             ["Enval optimum spread", cell.enval_optimum_spread],
             ["Local enval average", cell.local_enval_average],
-            ["Maintenance / area", detail.maintenance_cost_per_area],
+            ["Maintenance / sec", detail.maintenance_per_sec],
             ["Catalyst upkeep / sec", detail.catalyst_upkeep_per_sec],
             ["Enzyme count", cell.enzyme_count],
             ["Internal elements", cell.total_internal_elements],
@@ -881,8 +869,6 @@ export class MicrocosmGUI {
             ["Lineage", genome.lineage_id],
             ["Enzyme count", genome.enzyme_count],
             ["Enzyme bounds", `${displayValue(genome.min_cell_enzymes)}-${displayValue(genome.max_cell_enzymes)}`],
-            ["Mutation rate", genome.mutation_rate],
-            ["Maintenance / area", genome.maintenance_cost_per_area],
         ]);
     }
 

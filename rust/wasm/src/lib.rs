@@ -3,8 +3,8 @@ use std::sync::{Mutex, OnceLock};
 
 use microcosmcore::{
     CellBodyConfig, CellId, CellMotionConfig, Config, ElementFieldConfig, EnvalLandscapeConfig,
-    EnvalRechargeConfig, GenomePatch, LineageId, Position, RenderBuffers, RenderDisplayMode,
-    RenderVisualState, SurfaceConfig, VERSION, World, WorldStats,
+    EnvalRechargeConfig, GenomePatch, LineageId, MutationConfig, Position, RenderBuffers,
+    RenderDisplayMode, RenderVisualState, SurfaceConfig, VERSION, World, WorldStats,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -266,10 +266,12 @@ struct WasmInitConfig {
     element_fields: Option<ElementFieldConfig>,
     membrane_permeability: Option<f32>,
     catalyst_upkeep_per_sec: Option<f64>,
+    maintenance_per_area_per_sec: Option<f64>,
     enval_landscape: Option<EnvalLandscapeConfig>,
     enval_recharge: Option<EnvalRechargeConfig>,
     cell_motion: Option<CellMotionConfig>,
     surface: Option<SurfaceConfig>,
+    mutation: Option<MutationConfig>,
 }
 
 impl WasmInitConfig {
@@ -308,6 +310,9 @@ impl WasmInitConfig {
         if let Some(upkeep) = self.catalyst_upkeep_per_sec {
             config.catalyst_upkeep_per_sec = upkeep;
         }
+        if let Some(maintenance) = self.maintenance_per_area_per_sec {
+            config.maintenance_per_area_per_sec = maintenance;
+        }
         if let Some(landscape) = self.enval_landscape {
             config.enval_landscape = landscape;
         }
@@ -319,6 +324,9 @@ impl WasmInitConfig {
         }
         if let Some(surface) = self.surface {
             config.surface = surface;
+        }
+        if let Some(mutation) = self.mutation {
+            config.mutation = mutation;
         }
         config
     }
@@ -898,7 +906,7 @@ pub extern "C" fn microcosm_inspect_cell_detail(handle: u32, cell_id: u32, flux_
             set_serialized_query_result(
                 &mut runtime,
                 json!({
-                    "schema": "microcosm.cell_detail.v1",
+                    "schema": "microcosm.cell_detail.v2",
                     "kind": "cell_detail",
                     "cell_detail": info
                 }),

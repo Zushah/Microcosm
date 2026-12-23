@@ -3,18 +3,17 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER, Element, ElementAmounts};
+use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER, ElementAmounts};
+use crate::config::MutationConfig;
 use crate::rng::Rng;
 
 pub const MIN_CELL_ENZYMES: usize = 1;
 pub const MAX_CELL_ENZYMES: usize = 10;
-pub const GENOME_PATCH_SCHEMA: &str = "microcosm.genome_patch.v6";
+pub const GENOME_PATCH_SCHEMA: &str = "microcosm.genome_patch.v7";
 pub const DEFAULT_HALF_SATURATION: f32 = 0.1;
 pub const FOUNDER_ENGINE_RATE: f32 = 0.8;
 pub const FOUNDER_ENGINE_ENVAL_THROUGHPUT: f32 = 0.18;
 const FOUNDER_ENGINE_HARVEST_FRACTION: f32 = 0.65;
-const MIN_HALF_SATURATION: f32 = 1.0e-3;
-pub const ENVAL_OPTIMUM_MUTATION_SIGMA: f32 = 0.3;
 
 const STOICHIOMETRY_EPSILON: f64 = 1.0e-6;
 
@@ -67,8 +66,6 @@ pub const ENZYME_GENE_NAMES: [&str; 13] = [
     "enval_pump",
     "exposure",
 ];
-
-pub const GENOME_GENE_NAMES: [&str; 2] = ["mutation_rate", "maintenance_cost_per_area"];
 
 impl Enzyme {
     pub fn gene_values(&self) -> [f32; 13] {
@@ -154,29 +151,6 @@ impl Enzyme {
         enzyme.boundary_fraction = 0.12;
         enzyme.enval_throughput = FOUNDER_ENGINE_ENVAL_THROUGHPUT;
         enzyme.enval_pump = 0.0;
-        enzyme
-    }
-
-    pub fn random(rng: &mut Rng) -> Self {
-        let source = ELEMENT_ORDER[rng.usize(ELEMENT_COUNT)];
-        let mut target = ELEMENT_ORDER[rng.usize(ELEMENT_COUNT - 1)];
-        if target.index() >= source.index() {
-            target = ELEMENT_ORDER[target.index() + 1];
-        }
-        let mut reactants = ElementAmounts::ZERO;
-        let mut products = ElementAmounts::ZERO;
-        reactants[source] = 1.0;
-        products[target] = 1.0;
-        let mut enzyme = Self::metabolic(
-            reactants,
-            products,
-            0.15 + rng.next_f32() * 0.85,
-            rng.next_f32(),
-            rng.next_f32() * 0.35,
-        );
-        enzyme.enval_sigma = 0.12 + rng.next_f32() * 0.18;
-        enzyme.enval_throughput = 0.04 + rng.next_f32() * 0.18;
-        enzyme.enval_pump = rng.next_f32() * 0.08;
         enzyme
     }
 
@@ -268,64 +242,87 @@ impl Enzyme {
         Ok(())
     }
 
-    fn normalize_after_mutation(&mut self) {
-        for element in ELEMENT_ORDER {
-            if !self.reactants[element].is_finite() || self.reactants[element] < 0.0 {
-                self.reactants[element] = 0.0;
+    fn copied(&self, mutation: MutationConfig, rng: &mut Rng) -> Self {
+        let MutationConfig { rate, step } = mutation;
+        let mut copy = *self;
+        for side in [&mut copy.reactants, &mut copy.products] {
+            if rng.chance(rate) {
+                swap_form(side, rng);
             }
-            if !self.products[element].is_finite() || self.products[element] < 0.0 {
-                self.products[element] = 0.0;
+        }
+        for size in [
+            &mut copy.rate,
+            &mut copy.half_saturation,
+            &mut copy.enval_sigma,
+        ] {
+            if rng.chance(rate) {
+                *size = (f64::from(*size) * rng.gaussian(0.0, step).exp()) as f32;
             }
         }
-        if self.reactants.total() <= STOICHIOMETRY_EPSILON {
-            self.reactants[Element::D] = 1.0;
+        if rng.chance(rate) {
+            copy.enval_optimum += rng.gaussian(0.0, step) as f32;
         }
-        if self.products.total() <= STOICHIOMETRY_EPSILON {
-            self.products[Element::A] = 1.0;
+        for amount in [&mut copy.enval_throughput, &mut copy.enval_pump] {
+            if rng.chance(rate) {
+                *amount = (*amount + rng.gaussian(0.0, step) as f32).max(0.0);
+            }
         }
-        let reactant_total = self.reactants.total();
-        let product_total = self.products.total();
-        let scale = (reactant_total / product_total) as f32;
-        for element in ELEMENT_ORDER {
-            self.products[element] *= scale;
+        for shares in [
+            &mut [
+                &mut copy.secretion_fraction,
+                &mut copy.body_fraction,
+                &mut copy.boundary_fraction,
+            ][..],
+            &mut [
+                &mut copy.enval_energy_fraction,
+                &mut copy.enval_release_fraction,
+            ][..],
+            &mut [&mut copy.energy_harvest_fraction][..],
+            &mut [&mut copy.exposure][..],
+        ] {
+            if rng.chance(rate) {
+                shift_share(shares, step, rng);
+            }
         }
-        if ELEMENT_ORDER
-            .iter()
-            .all(|element| (self.reactants[*element] - self.products[*element]).abs() <= 1.0e-6)
-        {
-            let source = ELEMENT_ORDER
-                .iter()
-                .copied()
-                .find(|element| self.products[*element] > 1.0e-4)
-                .unwrap_or(Element::A);
-            let target = ELEMENT_ORDER[(source.index() + 1) % ELEMENT_COUNT];
-            let shift = self.products[source].min((reactant_total as f32 * 0.1).max(1.0e-4));
-            self.products[source] -= shift;
-            self.products[target] += shift;
-        }
-        self.rate = finite_or(self.rate, 0.4).max(1.0e-4);
-        self.half_saturation =
-            finite_or(self.half_saturation, DEFAULT_HALF_SATURATION).max(MIN_HALF_SATURATION);
-        self.energy_harvest_fraction = finite_or(self.energy_harvest_fraction, 0.5).clamp(0.0, 1.0);
-        self.secretion_fraction = finite_or(self.secretion_fraction, 0.1).clamp(0.0, 1.0);
-        self.body_fraction = finite_or(self.body_fraction, 0.0).clamp(0.0, 1.0);
-        self.boundary_fraction = finite_or(self.boundary_fraction, 0.0).clamp(0.0, 1.0);
-        let routing_sum = self.secretion_fraction + self.body_fraction + self.boundary_fraction;
-        if routing_sum > 1.0 {
-            self.secretion_fraction /= routing_sum;
-            self.body_fraction /= routing_sum;
-            self.boundary_fraction /= routing_sum;
-        }
-        self.enval_optimum = finite_or(self.enval_optimum, 0.0);
-        self.enval_sigma = finite_or(self.enval_sigma, 0.18).max(1.0e-4);
-        self.enval_throughput = finite_or(self.enval_throughput, 0.12).max(0.0);
-        self.enval_energy_fraction =
-            finite_or(self.enval_energy_fraction, 2.0 / 3.0).clamp(0.0, 1.0);
-        self.enval_release_fraction = finite_or(self.enval_release_fraction, 1.0 / 3.0)
-            .clamp(0.0, 1.0 - self.enval_energy_fraction);
-        self.enval_pump = finite_or(self.enval_pump, 0.3).max(0.0);
-        self.exposure = finite_or(self.exposure, 0.0).clamp(0.0, 1.0);
+        if copy.validate().is_ok() { copy } else { *self }
     }
+}
+
+fn swap_form(side: &mut ElementAmounts, rng: &mut Rng) {
+    let present = ELEMENT_ORDER.map(|element| side[element] > 0.0);
+    let count = present.iter().filter(|present| **present).count();
+    let Some(from) = (0..ELEMENT_COUNT)
+        .filter(|index| present[*index])
+        .nth(rng.usize(count))
+    else {
+        return;
+    };
+    let to = other_index(from, ELEMENT_COUNT, rng);
+    let amounts = side.as_mut_array();
+    amounts[to] += amounts[from];
+    amounts[from] = 0.0;
+}
+
+fn shift_share(shares: &mut [&mut f32], step: f64, rng: &mut Rng) {
+    let parts = shares.len() + 1;
+    let from = rng.usize(parts);
+    let to = other_index(from, parts, rng);
+    let rest = 1.0 - shares.iter().map(|share| f64::from(**share)).sum::<f64>();
+    let held = shares
+        .get(from)
+        .map_or(rest.max(0.0), |share| f64::from(**share));
+    let moved = rng.gaussian(0.0, step).abs().min(held);
+    if let Some(share) = shares.get_mut(from) {
+        **share = (f64::from(**share) - moved) as f32;
+    }
+    if let Some(share) = shares.get_mut(to) {
+        **share = (f64::from(**share) + moved).min(1.0) as f32;
+    }
+}
+
+fn other_index(index: usize, count: usize, rng: &mut Rng) -> usize {
+    let other = rng.usize(count - 1);
+    if other >= index { other + 1 } else { other }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,19 +349,10 @@ impl Error for CatalystError {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Genome {
     pub enzymes: Vec<Enzyme>,
-    pub mutation_rate: f32,
-    pub maintenance_cost_per_area: f64,
     pub lineage_id: LineageId,
 }
 
 impl Genome {
-    pub fn gene_values(&self) -> [f64; 2] {
-        [
-            f64::from(self.mutation_rate),
-            self.maintenance_cost_per_area,
-        ]
-    }
-
     pub fn random_founder(rng: &mut Rng, average_enval: f32) -> Self {
         let enval_optimum = average_enval + (rng.next_f32() - 0.5) * 0.20;
         let mut enzymes = vec![
@@ -375,113 +363,31 @@ impl Genome {
         for enzyme in &mut enzymes {
             enzyme.enval_optimum = enval_optimum;
         }
-        let mut genome = Self {
+        Self {
             enzymes,
-            mutation_rate: 0.06,
-            maintenance_cost_per_area: 0.0786,
             lineage_id: LineageId(rng.usize(1_000_000_000) as u64),
-        };
-        genome.enforce_enzyme_count_bounds(rng);
-        genome
+        }
     }
 
-    pub fn mutate(&self, rng: &mut Rng) -> Self {
-        let mut genome = self.clone();
-        let mutation_rate = genome.mutation_rate;
-        genome.enforce_enzyme_count_bounds(rng);
-
-        for enzyme in &mut genome.enzymes {
-            if rng.chance(mutation_rate * 0.2) {
-                let enval_optimum = enzyme.enval_optimum;
-                *enzyme = Enzyme::random(rng);
-                enzyme.enval_optimum = enval_optimum;
-            } else {
-                if rng.chance(mutation_rate) {
-                    let element = ELEMENT_ORDER[rng.usize(ELEMENT_COUNT)];
-                    enzyme.reactants[element] = (enzyme.reactants[element]
-                        * (1.0 + (rng.next_f32() - 0.5) * 0.5)
-                        + rng.next_f32() * 0.05)
-                        .max(0.0);
+    pub fn mutate(&self, mutation: MutationConfig, rng: &mut Rng) -> Self {
+        let mut enzymes = Vec::with_capacity(self.enzymes.len() + 1);
+        for (index, enzyme) in self.enzymes.iter().enumerate() {
+            let others = enzymes.len() + self.enzymes.len() - index - 1;
+            let mut copies = 1;
+            if rng.chance(mutation.rate) {
+                copies = if rng.chance(0.5) { 0 } else { 2 };
+                if !(MIN_CELL_ENZYMES..=MAX_CELL_ENZYMES).contains(&(others + copies)) {
+                    copies = 1;
                 }
-                if rng.chance(mutation_rate) {
-                    let element = ELEMENT_ORDER[rng.usize(ELEMENT_COUNT)];
-                    enzyme.products[element] = (enzyme.products[element]
-                        * (1.0 + (rng.next_f32() - 0.5) * 0.5)
-                        + rng.next_f32() * 0.05)
-                        .max(0.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.rate = (enzyme.rate * (1.0 + (rng.next_f32() - 0.5) * 0.4)).max(1.0e-4);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.half_saturation = (enzyme.half_saturation
-                        * (1.0 + (rng.next_f32() - 0.5) * 0.4))
-                        .max(MIN_HALF_SATURATION);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.energy_harvest_fraction = (enzyme.energy_harvest_fraction
-                        + (rng.next_f32() - 0.5) * 0.12)
-                        .clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.secretion_fraction =
-                        (enzyme.secretion_fraction + (rng.next_f32() - 0.5) * 0.12).clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.body_fraction =
-                        (enzyme.body_fraction + (rng.next_f32() - 0.5) * 0.12).clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.boundary_fraction =
-                        (enzyme.boundary_fraction + (rng.next_f32() - 0.5) * 0.12).clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_sigma =
-                        (enzyme.enval_sigma * (1.0 + (rng.next_f32() - 0.5) * 0.35)).max(0.02);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_throughput =
-                        (enzyme.enval_throughput * (1.0 + (rng.next_f32() - 0.5) * 0.4)).max(0.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_energy_fraction = (enzyme.enval_energy_fraction
-                        + (rng.next_f32() - 0.5) * 0.1)
-                        .clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_release_fraction = (enzyme.enval_release_fraction
-                        + (rng.next_f32() - 0.5) * 0.1)
-                        .clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_pump =
-                        (enzyme.enval_pump * (1.0 + (rng.next_f32() - 0.5) * 0.4)).max(0.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.exposure =
-                        (enzyme.exposure + (rng.next_f32() - 0.5) * 0.12).clamp(0.0, 1.0);
-                }
-                if rng.chance(mutation_rate) {
-                    enzyme.enval_optimum +=
-                        rng.gaussian(0.0, f64::from(ENVAL_OPTIMUM_MUTATION_SIGMA)) as f32;
-                }
-                enzyme.normalize_after_mutation();
+            }
+            for _ in 0..copies {
+                enzymes.push(enzyme.copied(mutation, rng));
             }
         }
-
-        if rng.chance(mutation_rate * 0.3) && genome.enzymes.len() > MIN_CELL_ENZYMES {
-            let index = rng.usize(genome.enzymes.len());
-            genome.enzymes.swap_remove(index);
-        } else if rng.chance(mutation_rate * 0.3) && genome.enzymes.len() < MAX_CELL_ENZYMES {
-            let donor = rng.usize(genome.enzymes.len());
-            let enval_optimum = genome.enzymes[donor].enval_optimum;
-            let mut enzyme = Enzyme::random(rng);
-            enzyme.enval_optimum = enval_optimum;
-            genome.enzymes.push(enzyme);
+        Self {
+            enzymes,
+            lineage_id: self.lineage_id,
         }
-
-        genome.enforce_enzyme_count_bounds(rng);
-        genome
     }
 
     pub fn mean_enval_optimum(&self) -> f32 {
@@ -507,18 +413,6 @@ impl Genome {
             max = max.max(enzyme.enval_optimum);
         }
         if min <= max { max - min } else { 0.0 }
-    }
-
-    pub fn enforce_enzyme_count_bounds(&mut self, rng: &mut Rng) {
-        if self.enzymes.len() > MAX_CELL_ENZYMES {
-            self.enzymes.truncate(MAX_CELL_ENZYMES);
-        }
-        if self.enzymes.is_empty() {
-            self.enzymes.push(Enzyme::random(rng));
-        }
-        for enzyme in &mut self.enzymes {
-            enzyme.normalize_after_mutation();
-        }
     }
 
     pub fn validate(&self) -> Result<(), CatalystError> {
@@ -557,7 +451,6 @@ impl Error for GenomePatchError {}
 #[serde(deny_unknown_fields)]
 pub struct GenomePatch {
     pub schema: Option<String>,
-    pub genome: Option<GenomeFieldPatch>,
     #[serde(default)]
     pub enzymes: Vec<EnzymePatchOperation>,
 }
@@ -572,9 +465,6 @@ impl GenomePatch {
             )));
         }
         let mut changed_fields = Vec::new();
-        if let Some(fields) = &self.genome {
-            fields.apply_to_genome(genome, &mut changed_fields)?;
-        }
         for operation in &self.enzymes {
             operation.apply_to_enzymes(&mut genome.enzymes, &mut changed_fields)?;
         }
@@ -582,33 +472,6 @@ impl GenomePatch {
             .validate()
             .map_err(|error| GenomePatchError::new(error.to_string()))?;
         Ok(changed_fields)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GenomeFieldPatch {
-    pub mutation_rate: Option<f32>,
-    pub maintenance_cost_per_area: Option<f64>,
-}
-
-impl GenomeFieldPatch {
-    fn apply_to_genome(
-        &self,
-        genome: &mut Genome,
-        changed_fields: &mut Vec<String>,
-    ) -> Result<(), GenomePatchError> {
-        macro_rules! set_field {
-            ($field:ident, $validator:ident) => {
-                if let Some(value) = self.$field {
-                    genome.$field = $validator(stringify!($field), value)?;
-                    changed_fields.push(stringify!($field).to_owned());
-                }
-            };
-        }
-        set_field!(mutation_rate, probability_f32);
-        set_field!(maintenance_cost_per_area, nonnegative_f64);
-        Ok(())
     }
 }
 
@@ -783,19 +646,7 @@ fn patch_element_amounts(
     Ok(ElementAmounts::new(values))
 }
 
-fn finite_or(value: f32, fallback: f32) -> f32 {
-    if value.is_finite() { value } else { fallback }
-}
-
 fn finite_f32(name: &str, value: f32) -> Result<f32, GenomePatchError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(GenomePatchError::new(format!("{name} must be finite")))
-    }
-}
-
-fn finite_f64(name: &str, value: f64) -> Result<f64, GenomePatchError> {
     if value.is_finite() {
         Ok(value)
     } else {
@@ -814,15 +665,6 @@ fn positive_f32(name: &str, value: f32) -> Result<f32, GenomePatchError> {
 
 fn nonnegative_f32(name: &str, value: f32) -> Result<f32, GenomePatchError> {
     let value = finite_f32(name, value)?;
-    if value >= 0.0 {
-        Ok(value)
-    } else {
-        Err(GenomePatchError::new(format!("{name} must be >= 0")))
-    }
-}
-
-fn nonnegative_f64(name: &str, value: f64) -> Result<f64, GenomePatchError> {
-    let value = finite_f64(name, value)?;
     if value >= 0.0 {
         Ok(value)
     } else {

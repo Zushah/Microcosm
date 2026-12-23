@@ -13,6 +13,9 @@ pub const DEFAULT_DT_SECONDS: f64 = 0.010;
 pub const DEFAULT_ENVAL_DIFFUSIVITY_PER_SECOND: f32 = 18.0;
 pub const DEFAULT_MEMBRANE_PERMEABILITY: f32 = 4.0;
 pub const DEFAULT_CATALYST_UPKEEP_PER_SEC: f64 = 0.01;
+pub const DEFAULT_MAINTENANCE_PER_AREA_PER_SEC: f64 = 0.0786;
+pub const DEFAULT_MUTATION_RATE: f32 = 0.03;
+pub const DEFAULT_MUTATION_STEP: f64 = 0.1;
 pub const DEFAULT_ENVAL_LANDSCAPE_MAGNITUDE: f32 = 1.0;
 pub const DEFAULT_ENVAL_LANDSCAPE_SCALE: f32 = 40.0;
 pub const DEFAULT_ENVAL_LANDSCAPE_RELAXATION_PER_SECOND: f32 = 0.2;
@@ -201,6 +204,36 @@ impl SurfaceConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MutationConfig {
+    pub rate: f32,
+    pub step: f64,
+}
+
+impl Default for MutationConfig {
+    fn default() -> Self {
+        Self {
+            rate: DEFAULT_MUTATION_RATE,
+            step: DEFAULT_MUTATION_STEP,
+        }
+    }
+}
+
+impl MutationConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !(0.0..=1.0).contains(&self.rate) {
+            return Err(ConfigError::InvalidProbability(
+                "mutation.rate",
+                f64::from(self.rate),
+            ));
+        }
+        if !self.step.is_finite() || self.step < 0.0 {
+            return Err(ConfigError::InvalidNonnegative("mutation.step", self.step));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CellBodyConfig {
     pub body_density: f32,
     pub boundary_density: f32,
@@ -282,10 +315,12 @@ pub struct Config {
     pub element_fields: ElementFieldConfig,
     pub membrane_permeability: f32,
     pub catalyst_upkeep_per_sec: f64,
+    pub maintenance_per_area_per_sec: f64,
     pub enval_landscape: EnvalLandscapeConfig,
     pub enval_recharge: EnvalRechargeConfig,
     pub cell_motion: CellMotionConfig,
     pub surface: SurfaceConfig,
+    pub mutation: MutationConfig,
 }
 
 impl Default for Config {
@@ -302,10 +337,12 @@ impl Default for Config {
             element_fields: ElementFieldConfig::default(),
             membrane_permeability: DEFAULT_MEMBRANE_PERMEABILITY,
             catalyst_upkeep_per_sec: DEFAULT_CATALYST_UPKEEP_PER_SEC,
+            maintenance_per_area_per_sec: DEFAULT_MAINTENANCE_PER_AREA_PER_SEC,
             enval_landscape: EnvalLandscapeConfig::default(),
             enval_recharge: EnvalRechargeConfig::default(),
             cell_motion: CellMotionConfig::default(),
             surface: SurfaceConfig::default(),
+            mutation: MutationConfig::default(),
         }
     }
 }
@@ -345,6 +382,13 @@ impl Config {
                 self.catalyst_upkeep_per_sec,
             ));
         }
+        if !self.maintenance_per_area_per_sec.is_finite() || self.maintenance_per_area_per_sec < 0.0
+        {
+            return Err(ConfigError::InvalidNonnegative(
+                "maintenance_per_area_per_sec",
+                self.maintenance_per_area_per_sec,
+            ));
+        }
         self.cell_body.validate()?;
         if !self.founder_energy.is_finite() || self.founder_energy < 0.0 {
             return Err(ConfigError::InvalidNonnegative(
@@ -356,6 +400,7 @@ impl Config {
         self.enval_recharge.validate()?;
         self.cell_motion.validate()?;
         self.surface.validate()?;
+        self.mutation.validate()?;
         self.element_fields.validate(self.dt_seconds)
     }
 }
@@ -367,6 +412,7 @@ pub enum ConfigError {
     InvalidDtSeconds(f64),
     InvalidPositive(&'static str, f64),
     InvalidNonnegative(&'static str, f64),
+    InvalidProbability(&'static str, f64),
     InvalidElementAmount(ElementAmountsError),
     InvalidEnvalDiffusivity(f32),
     InvalidElementDiffusivity { element: &'static str, value: f32 },
@@ -402,6 +448,9 @@ impl fmt::Display for ConfigError {
                 f,
                 "invalid {name}: expected a nonnegative finite value, got {value}"
             ),
+            Self::InvalidProbability(name, value) => {
+                write!(f, "invalid {name}: expected a value in [0, 1], got {value}")
+            }
             Self::InvalidElementAmount(error) => error.fmt(f),
             Self::InvalidEnvalDiffusivity(value) => write!(
                 f,

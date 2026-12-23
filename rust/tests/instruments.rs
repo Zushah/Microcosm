@@ -3,12 +3,12 @@ mod common;
 use common::*;
 use microcosmcore::snapshot::{self, SnapshotError};
 use microcosmcore::{
-    Config, ELEMENT_ORDER, ENZYME_GENE_NAMES, Element, ElementAmounts, Enzyme, GENOME_GENE_NAMES,
-    Position, RenderBuffers, RenderDisplayMode, RenderVisualState, SNAPSHOT_VERSION, TileId, World,
+    Config, ELEMENT_ORDER, ENZYME_GENE_NAMES, Element, ElementAmounts, Enzyme, Position,
+    RenderBuffers, RenderDisplayMode, RenderVisualState, SNAPSHOT_VERSION, TileId, World,
     load_from_path, save_to_path,
 };
 
-const GOLDEN_FINGERPRINT: &str = "893a85bdd472ea31";
+const GOLDEN_FINGERPRINT: &str = "19fb33a8e4095631";
 
 fn golden_world() -> World {
     let config = small_config("fingerprint-golden", 64, 48);
@@ -274,6 +274,9 @@ fn config_validation_rejects_impossible_worlds() {
     zero_rates.enval_diffusivity_per_second = 0.0;
     zero_rates.element_fields.diffusivities = ElementAmounts::ZERO;
     zero_rates.catalyst_upkeep_per_sec = 0.0;
+    zero_rates.maintenance_per_area_per_sec = 0.0;
+    zero_rates.mutation.rate = 0.0;
+    zero_rates.mutation.step = 0.0;
     zero_rates.founder_energy = 0.0;
     zero_rates.enval_landscape.relaxation_per_second = 0.0;
     zero_rates.enval_recharge.rate_per_second = 0.0;
@@ -316,6 +319,19 @@ fn config_validation_rejects_impossible_worlds() {
         ("upkeep negative", |c| c.catalyst_upkeep_per_sec = -0.01),
         ("upkeep infinite", |c| {
             c.catalyst_upkeep_per_sec = f64::INFINITY
+        }),
+        ("maintenance negative", |c| {
+            c.maintenance_per_area_per_sec = -0.01
+        }),
+        ("maintenance infinite", |c| {
+            c.maintenance_per_area_per_sec = f64::INFINITY
+        }),
+        ("mutation rate negative", |c| c.mutation.rate = -0.01),
+        ("mutation rate over one", |c| c.mutation.rate = 1.01),
+        ("mutation rate nan", |c| c.mutation.rate = f32::NAN),
+        ("mutation step negative", |c| c.mutation.step = -0.1),
+        ("mutation step infinite", |c| {
+            c.mutation.step = f64::INFINITY
         }),
         ("founder energy negative", |c| c.founder_energy = -1.0),
         ("founder energy nan", |c| c.founder_energy = f64::NAN),
@@ -541,7 +557,6 @@ fn census_of_empty_world_has_no_spreads() {
     assert!(census.enzymes_per_genome.is_none());
     assert!(census.stoichiometric_entries_per_enzyme.is_none());
     assert!(census.enzyme_genes.iter().all(|gene| gene.spread.is_none()));
-    assert!(census.genome_genes.iter().all(|gene| gene.spread.is_none()));
     assert!(census.reaction_kinds.is_empty());
     assert_eq!(census.zero_exposure_enzyme_fraction, 0.0);
     assert_eq!(census.exposed_cell_fraction, 0.0);
@@ -571,7 +586,7 @@ fn census_of_empty_world_has_no_spreads() {
             ".stoichiometric_entries_per_enzyme",
         ]
         .contains(&path.as_str())
-            && !(path.starts_with(".enzyme_genes[") || path.starts_with(".genome_genes["))
+            && !path.starts_with(".enzyme_genes[")
     });
     assert!(nulls.is_empty(), "unexpected nulls at {nulls:?}");
     assert!(!serde_json::to_string(&census).unwrap().contains("NaN"));
@@ -585,19 +600,6 @@ fn gene_tables_are_consistent() {
         .iter()
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(unique.len(), ENZYME_GENE_NAMES.len());
-    let genome = founder_genome("gene-tables");
-    assert_eq!(GENOME_GENE_NAMES.len(), genome.gene_values().len());
-    let unique = GENOME_GENE_NAMES
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(unique.len(), GENOME_GENE_NAMES.len());
-    assert_eq!(
-        genome.gene_values(),
-        [
-            f64::from(genome.mutation_rate),
-            genome.maintenance_cost_per_area
-        ]
-    );
     let values = enzyme.gene_values();
     let named = |name: &str| {
         values[ENZYME_GENE_NAMES

@@ -541,6 +541,8 @@ where
         }
         "--drift" => config.cell_motion.diffusivity = parse_value(args, arg)?,
         "--contact-gap" => config.surface.contact_gap = parse_value(args, arg)?,
+        "--mutation-rate" => config.mutation.rate = parse_value(args, arg)?,
+        "--mutation-step" => config.mutation.step = parse_value(args, arg)?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -611,6 +613,6 @@ pub fn print_usage() {
   microcosm viability [--seeds 42,1,2,3,7] [--steps 60000] [--jobs N] [--json] [--quiet] [--width W] [--height H] [--initial-cells N]
   microcosm census [--seeds 42,1,2,3,7] [--steps 60000] [--every 5000] [--jobs N] [--top 12] [--json] [--quiet] [--width W] [--height H] [--initial-cells N]
 environment flags (run, bench, viability, census):
-  [--permeability P] [--catalyst-upkeep U] [--landscape-magnitude M] [--landscape-scale S] [--landscape-relaxation K] [--recharge-rate K] [--heterogeneity H] [--heterogeneity-scale S] [--drift D] [--contact-gap G]"
+  [--permeability P] [--catalyst-upkeep U] [--landscape-magnitude M] [--landscape-scale S] [--landscape-relaxation K] [--recharge-rate K] [--heterogeneity H] [--heterogeneity-scale S] [--drift D] [--contact-gap G] [--mutation-rate N] [--mutation-step S]"
     );
 }

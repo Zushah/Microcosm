@@ -4,8 +4,13 @@ use std::collections::BTreeSet;
 
 use common::*;
 use microcosmcore::{
-    Enzyme, GENOME_PATCH_SCHEMA, Genome, GenomePatch, LineageId, MAX_CELL_ENZYMES,
-    MIN_CELL_ENZYMES, Position, Rng, World,
+    ELEMENT_COUNT, ElementAmounts, Enzyme, GENOME_PATCH_SCHEMA, Genome, GenomePatch, LineageId,
+    MAX_CELL_ENZYMES, MIN_CELL_ENZYMES, MutationConfig, Position, Rng, World,
+};
+
+const BRISK: MutationConfig = MutationConfig {
+    rate: 0.06,
+    step: 0.1,
 };
 
 fn genes(enzyme: &Enzyme) -> Vec<f32> {
@@ -37,7 +42,7 @@ fn mutation_keeps_genomes_valid_over_many_generations() {
     for lineage in 0..64 {
         let mut genome = founder_genome(&format!("mutation-validity-{lineage}"));
         for generation in 0..200 {
-            let child = genome.mutate(&mut rng);
+            let child = genome.mutate(BRISK, &mut rng);
             child.validate().unwrap_or_else(|error| {
                 panic!("lineage {lineage} generation {generation}: {error}")
             });
@@ -71,11 +76,142 @@ fn mutation_is_deterministic_given_the_rng() {
     let mut second = first.clone();
     let founder = first.clone();
     for _ in 0..100 {
-        first = first.mutate(&mut first_rng);
-        second = second.mutate(&mut second_rng);
+        first = first.mutate(BRISK, &mut first_rng);
+        second = second.mutate(BRISK, &mut second_rng);
         assert_eq!(first, second);
     }
     assert_ne!(first, founder);
+}
+
+#[test]
+fn a_mutation_rate_of_zero_makes_exact_copies() {
+    let exact = MutationConfig { rate: 0.0, ..BRISK };
+    let mut rng = Rng::from_seed_str("exact-copies");
+    let founder = founder_genome("exact-copies");
+    let mut genome = founder.clone();
+    for _ in 0..1_000 {
+        genome = genome.mutate(exact, &mut rng);
+    }
+    assert_eq!(genome, founder);
+}
+
+#[test]
+fn mutation_without_selection_has_no_direction() {
+    const LINEAGES: usize = 4_000;
+    let founder = founder_genome("no-direction");
+    let half_saturation = founder.enzymes[0].half_saturation;
+    let enval_sigma = founder.enzymes[0].enval_sigma;
+    for enzyme in &founder.enzymes {
+        assert_eq!(enzyme.half_saturation, half_saturation);
+        assert_eq!(enzyme.enval_sigma, enval_sigma);
+    }
+    let mut rng = Rng::from_seed_str("no-direction");
+    let mut enzymes = 0_usize;
+    let mut log_half_saturation = 0.0_f64;
+    let mut log_enval_sigma = 0.0_f64;
+    for _ in 0..LINEAGES {
+        let mut genome = founder.clone();
+        for _ in 0..20 {
+            genome = genome.mutate(BRISK, &mut rng);
+        }
+        enzymes += genome.enzymes.len();
+        for enzyme in &genome.enzymes {
+            log_half_saturation += f64::from(enzyme.half_saturation / half_saturation).ln();
+            log_enval_sigma += f64::from(enzyme.enval_sigma / enval_sigma).ln();
+        }
+    }
+    let half_saturation_drift = log_half_saturation / enzymes as f64;
+    let enval_sigma_drift = log_enval_sigma / enzymes as f64;
+    let enzymes_per_genome = enzymes as f64 / LINEAGES as f64;
+    assert!(
+        half_saturation_drift.abs() <= 0.01,
+        "half-saturation drifted by {half_saturation_drift}"
+    );
+    assert!(
+        enval_sigma_drift.abs() <= 0.01,
+        "enval sigma drifted by {enval_sigma_drift}"
+    );
+    assert!(
+        (enzymes_per_genome - founder.enzymes.len() as f64).abs() <= 0.15,
+        "{enzymes_per_genome} enzymes per genome"
+    );
+}
+
+fn only_form(side: &ElementAmounts) -> usize {
+    let present = (0..ELEMENT_COUNT)
+        .filter(|index| side.as_array()[*index] != 0.0)
+        .collect::<Vec<_>>();
+    assert_eq!(present.len(), 1, "{side:?} is not one form");
+    assert_eq!(side.total(), 1.0);
+    present[0]
+}
+
+#[test]
+fn swaps_keep_one_form_per_side_and_reach_every_reaction() {
+    let founder = founder_genome("swaps");
+    let mut rng = Rng::from_seed_str("swaps");
+    let mut reactions = BTreeSet::new();
+    for _ in 0..500 {
+        let mut genome = founder.clone();
+        for _ in 0..200 {
+            genome = genome.mutate(BRISK, &mut rng);
+            for enzyme in &genome.enzymes {
+                let reaction = (only_form(&enzyme.reactants), only_form(&enzyme.products));
+                assert_ne!(reaction.0, reaction.1);
+                reactions.insert(reaction);
+            }
+        }
+    }
+    assert_eq!(reactions.len(), ELEMENT_COUNT * (ELEMENT_COUNT - 1));
+}
+
+#[test]
+fn mixed_enzymes_keep_their_totals() {
+    let mut genome = founder_genome("mixed-totals");
+    let mut mixed = Enzyme::founder_downhill();
+    mixed.reactants = ElementAmounts::new([0.0, 0.0, 0.0, 1.5, 0.0, 0.5]);
+    mixed.products = ElementAmounts::new([1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    genome.enzymes = vec![mixed];
+    genome.validate().unwrap();
+    let mut rng = Rng::from_seed_str("mixed-totals");
+    let mut swapped = false;
+    for generation in 0..2_000 {
+        genome = genome.mutate(BRISK, &mut rng);
+        for enzyme in &genome.enzymes {
+            assert_eq!(enzyme.reactants.total(), 2.0, "generation {generation}");
+            assert_eq!(enzyme.products.total(), 2.0, "generation {generation}");
+            swapped |= enzyme.reactants != mixed.reactants;
+        }
+    }
+    assert!(swapped, "no form was ever swapped");
+}
+
+#[test]
+fn shares_and_amounts_can_return_to_exactly_zero() {
+    let mut founder = founder_genome("exact-zeros");
+    for enzyme in &mut founder.enzymes {
+        enzyme.exposure = 0.1;
+        enzyme.secretion_fraction = 0.08;
+        assert!(enzyme.enval_throughput > 0.0);
+    }
+    founder.validate().unwrap();
+    let mut rng = Rng::from_seed_str("exact-zeros");
+    let mut zeros = [false; 3];
+    for _ in 0..100 {
+        let mut genome = founder.clone();
+        for _ in 0..200 {
+            genome = genome.mutate(BRISK, &mut rng);
+            for enzyme in &genome.enzymes {
+                zeros[0] |= enzyme.exposure == 0.0;
+                zeros[1] |= enzyme.secretion_fraction == 0.0;
+                zeros[2] |= enzyme.enval_throughput == 0.0;
+            }
+        }
+    }
+    assert_eq!(
+        zeros, [true; 3],
+        "exposure, secretion, throughput reached zero"
+    );
 }
 
 #[test]
@@ -83,15 +219,14 @@ fn daughters_inherit_their_lineage() {
     let mut world = founded_world("inheritance", 32, 24, 8);
     let founders = world
         .cells()
-        .map(|cell| cell.lineage_id)
+        .map(|cell| cell.lineage_id())
         .collect::<BTreeSet<_>>();
     assert_eq!(founders.len(), 8);
     world.step_many(1_500);
     assert!(world.compact_stats().births > 8 + 8, "too few births");
     assert!(world.cell_count() > 0);
     for cell in world.cells() {
-        assert!(founders.contains(&cell.lineage_id));
-        assert_eq!(cell.genome.lineage_id, cell.lineage_id);
+        assert!(founders.contains(&cell.lineage_id()));
     }
 }
 
@@ -113,7 +248,7 @@ fn lineage_labels_never_change_the_trajectory() {
                 .spawn_cell_with_genome_at_position(position, with_lineage(genome, lineage))
                 .unwrap();
         }
-        world.step_many(1_000);
+        world.step_many(5_000);
         world.check_invariants().unwrap();
         world
     };
@@ -122,7 +257,6 @@ fn lineage_labels_never_change_the_trajectory() {
             .cells()
             .cloned()
             .map(|mut cell| {
-                cell.lineage_id = LineageId(0);
                 cell.genome.lineage_id = LineageId(0);
                 cell
             })
@@ -158,6 +292,7 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
     let mut world = founded_world("genome-patch", 16, 12, 4);
     let id = world.cells().next().unwrap().id;
     let enzymes_before = world.cell(id).unwrap().genome.enzymes.len();
+    let lineage = world.cell(id).unwrap().lineage_id();
     let patch = parse(&format!(
         r#"{{"schema":"{GENOME_PATCH_SCHEMA}","enzymes":[
             {{"op":"update","index":0,"fields":{{"rate":1.25,"exposure":0.375,"enval_optimum":-0.5}}}},
@@ -173,6 +308,7 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
     ] {
         assert!(result.changed_fields.iter().any(|changed| changed == field));
     }
+    assert_eq!(world.cell(id).unwrap().lineage_id(), lineage);
     let detail = world.inspect_cell_detail(id, 4).unwrap();
     let enzymes = &detail.genome.enzymes;
     assert_eq!(enzymes.len(), enzymes_before + 1);
@@ -188,12 +324,13 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
 
     let genome = world.cell(id).unwrap().genome.clone();
     let stale = parse(
-        r#"{"schema":"microcosm.genome_patch.v5","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#,
+        r#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#,
     );
     assert!(world.apply_cell_genome_patch(id, &stale).is_err());
     assert_eq!(world.cell(id).unwrap().genome, genome);
     for unknown in [
-        r#"{"schema":"microcosm.genome_patch.v6","colour":"red"}"#,
+        r#"{"schema":"microcosm.genome_patch.v7","colour":"red"}"#,
+        r#"{"genome":{"mutation_rate":0.5}}"#,
         r#"{"enzymes":[{"op":"update","index":0,"fields":{"level":7}}]}"#,
         r#"{"enzymes":[{"op":"update","index":0,"fields":{"rate":1.0},"extra":1}]}"#,
     ] {

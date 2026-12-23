@@ -297,8 +297,14 @@ fn inspection_exports_return_their_schemas() {
     assert_eq!(pick["cell_id"], 0);
 
     let detail = cell_detail(handle, 0);
-    assert_eq!(detail["schema"], "microcosm.cell_detail.v1");
+    assert_eq!(detail["schema"], "microcosm.cell_detail.v2");
     assert_eq!(detail["cell_detail"]["cell"]["cell_id"], 0);
+    assert!(
+        detail["cell_detail"]["maintenance_per_sec"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
     assert!(
         !detail["cell_detail"]["genome"]["enzymes"]
             .as_array()
@@ -364,11 +370,26 @@ fn inspection_exports_return_their_schemas() {
 }
 
 #[test]
+fn the_init_config_sets_maintenance() {
+    let _guard = lock();
+    let handle = create(
+        r#"{"seed":"wasm-maintenance","width":8,"height":6,"initial_cells":4,"maintenance_per_area_per_sec":0}"#,
+    );
+    let detail = cell_detail(handle, 0);
+    assert!(detail["cell_detail"]["cell"]["area"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        detail["cell_detail"]["maintenance_per_sec"].as_f64(),
+        Some(0.0)
+    );
+    assert_eq!(microcosm_destroy(handle), STATUS_OK);
+}
+
+#[test]
 fn genome_patch_exports_apply_atomically() {
     let _guard = lock();
     let handle = create(r#"{"seed":"wasm-genome-patch","width":8,"height":6,"initial_cells":4}"#);
 
-    let patch = br#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":0.625}}]}"#;
+    let patch = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":0.625}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, patch.as_ptr(), patch.len()),
         STATUS_OK
@@ -383,7 +404,7 @@ fn genome_patch_exports_apply_atomically() {
         0.625
     );
 
-    let brush = br#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":0.375}}]}"#;
+    let brush = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":0.375}}]}"#;
     assert_eq!(
         microcosm_apply_genome_brush(handle, 4, 3, 8, 6, brush.as_ptr(), brush.len()),
         STATUS_OK
@@ -401,7 +422,7 @@ fn genome_patch_exports_apply_atomically() {
     }
 
     let genome = cell_detail(handle, 0)["cell_detail"]["genome"].clone();
-    let invalid = br#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}},{"op":"update","index":1,"fields":{"exposure":1.5}}]}"#;
+    let invalid = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}},{"op":"update","index":1,"fields":{"exposure":1.5}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, invalid.as_ptr(), invalid.len()),
         STATUS_WORLD_ERROR
@@ -410,7 +431,7 @@ fn genome_patch_exports_apply_atomically() {
         microcosm_apply_genome_brush(handle, 4, 3, 8, 6, invalid.as_ptr(), invalid.len()),
         STATUS_WORLD_ERROR
     );
-    let stale = br#"{"schema":"microcosm.genome_patch.v5","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#;
+    let stale = br#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, stale.as_ptr(), stale.len()),
         STATUS_WORLD_ERROR

@@ -1,8 +1,7 @@
 use std::process::ExitCode;
 
 use microcosmcore::{
-    Census, Config, ELEMENT_ORDER, ENZYME_GENE_NAMES, Element, GENOME_GENE_NAMES, GeneSpread,
-    Spread,
+    Census, Config, ELEMENT_ORDER, ENZYME_GENE_NAMES, Element, GeneSpread, Spread,
 };
 use serde_json::{Map, Value as Json};
 
@@ -11,7 +10,7 @@ use crate::seeds::run_seeds;
 use crate::table::print_table;
 use crate::viability::{ViabilityMonitor, ViabilityResult, create_world, verdict_label};
 
-pub const CENSUS_SCHEMA: &str = "microcosm.census.v1";
+pub const CENSUS_SCHEMA: &str = "microcosm.census.v2";
 const KIND_TABLE_GENES: [&str; 3] = ["rate", "energy_harvest_fraction", "enval_sigma"];
 
 struct CensusRun {
@@ -170,7 +169,6 @@ fn print_census_json(runs: &[CensusRun], options: &CensusOptions) {
             "every": options.every,
             "elements": ELEMENT_ORDER.iter().map(element_letter).collect::<Vec<_>>(),
             "enzyme_genes": ENZYME_GENE_NAMES,
-            "genome_genes": GENOME_GENE_NAMES,
             "seeds": seeds,
         }
     });
@@ -272,7 +270,6 @@ fn print_census_run(run: &CensusRun, options: &CensusOptions) {
         .enzyme_genes
         .iter()
         .zip(&last.enzyme_genes)
-        .chain(first.genome_genes.iter().zip(&last.genome_genes))
         .map(|(before, after)| gene_row(before, after))
         .collect::<Vec<_>>();
     print_table("  ", &header, &gene_rows);

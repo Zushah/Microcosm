@@ -569,18 +569,13 @@ impl World {
         Some((body, boundary, withdrawals))
     }
 
-    fn insert_cell(
-        &mut self,
-        position: Position,
-        mut genome: Genome,
-    ) -> Result<CellId, WorldError> {
+    fn insert_cell(&mut self, position: Position, genome: Genome) -> Result<CellId, WorldError> {
         let position = position
             .wrapped(self.width as f32, self.height as f32)
             .ok_or(WorldError::InvalidCellPosition(position))?;
         if !self.position_is_clear(position, REFERENCE_CELL_RADIUS, None) {
             return Err(WorldError::OverlappingCellPosition(position));
         }
-        genome.enforce_enzyme_count_bounds(&mut self.rng);
         genome
             .validate()
             .map_err(|error| WorldError::GenomePatch(error.to_string()))?;
@@ -602,7 +597,7 @@ impl World {
             self.config.cell_body.body_density,
         );
         self.max_cell_radius = self.max_cell_radius.max(cell.radius);
-        self.record_lineage_birth(cell.lineage_id);
+        self.record_lineage_birth(cell.lineage_id());
         self.birth_count = self.birth_count.saturating_add(1);
         let cell_id = self.cells.insert(cell);
         assert!(self.spatial_index.insert(cell_id, position));

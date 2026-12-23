@@ -4,10 +4,9 @@ use super::World;
 use super::stats::percentile_index;
 use crate::census::{Census, GeneSpread, ReactionKind, Spread};
 use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER, ElementAmounts};
-use crate::genome::{ENZYME_GENE_NAMES, Enzyme, GENOME_GENE_NAMES};
+use crate::genome::{ENZYME_GENE_NAMES, Enzyme};
 
 const ENZYME_GENE_COUNT: usize = ENZYME_GENE_NAMES.len();
-const GENOME_GENE_COUNT: usize = GENOME_GENE_NAMES.len();
 
 type KindKey = (Option<usize>, Option<usize>, i8);
 
@@ -25,8 +24,6 @@ impl World {
 
         let mut generations = Vec::with_capacity(live_cells);
         let mut enzymes_per_genome = Vec::with_capacity(live_cells);
-        let mut genome_genes: [Vec<f64>; GENOME_GENE_COUNT] =
-            std::array::from_fn(|_| Vec::with_capacity(live_cells));
         let total_enzymes = self
             .cells
             .iter()
@@ -43,9 +40,6 @@ impl World {
         for cell in self.cells.iter() {
             generations.push(f64::from(cell.generation));
             enzymes_per_genome.push(cell.genome.enzymes.len() as f64);
-            for (values, value) in genome_genes.iter_mut().zip(cell.genome.gene_values()) {
-                values.push(value);
-            }
             let mut exposed = false;
             cell_kinds.clear();
             for enzyme in &cell.genome.enzymes {
@@ -130,14 +124,6 @@ impl World {
             enzyme_genes: ENZYME_GENE_NAMES
                 .iter()
                 .zip(enzyme_genes)
-                .map(|(name, values)| GeneSpread {
-                    name,
-                    spread: spread_of(values),
-                })
-                .collect(),
-            genome_genes: GENOME_GENE_NAMES
-                .iter()
-                .zip(genome_genes)
                 .map(|(name, values)| GeneSpread {
                     name,
                     spread: spread_of(values),

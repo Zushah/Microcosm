@@ -73,8 +73,6 @@ pub struct EnzymeDetailInspection {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GenomeDetailInspection {
-    pub mutation_rate: f32,
-    pub maintenance_cost_per_area: f64,
     pub lineage_id: LineageId,
     pub enzyme_count: usize,
     pub min_cell_enzymes: usize,
@@ -115,7 +113,7 @@ pub struct GenomeEditResult {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CellDetailInspection {
     pub cell: CellInspection,
-    pub maintenance_cost_per_area: f64,
+    pub maintenance_per_sec: f64,
     pub catalyst_upkeep_per_sec: f64,
     pub genome: GenomeDetailInspection,
     pub body: [f32; ELEMENT_COUNT],
@@ -187,7 +185,7 @@ impl World {
             strain: cell.strain(self.config.cell_body.boundary_density),
             membrane_polarity: cell.membrane_polarity(),
             energy: cell.energy,
-            lineage_id: cell.lineage_id,
+            lineage_id: cell.lineage_id(),
             generation: cell.generation,
             enzyme_count: cell.genome.enzymes.len(),
             total_internal_elements: cell.internal_elements.total() as f32,
@@ -200,7 +198,7 @@ impl World {
                 .iter()
                 .map(|contact| ContactInspection {
                     cell_id: contact.cell_id.index(),
-                    lineage_id: self.cells[contact.cell_id].lineage_id,
+                    lineage_id: self.cells[contact.cell_id].lineage_id(),
                     distance: contact.distance,
                     share: contact.share,
                 })
@@ -218,7 +216,8 @@ impl World {
         let summary = self.inspect_cell(cell_id)?;
         Some(CellDetailInspection {
             cell: summary,
-            maintenance_cost_per_area: cell.maintenance_cost_per_area,
+            maintenance_per_sec: self.config.maintenance_per_area_per_sec
+                * cell.area(self.config.cell_body.body_density),
             catalyst_upkeep_per_sec: self.catalyst_upkeep_per_sec(cell),
             genome: inspect_genome(&cell.genome),
             body: *cell.body.as_array(),
@@ -368,20 +367,16 @@ impl World {
         let Some(cell) = self.cells.get(cell_id) else {
             return Err(WorldError::InvalidCell(cell_id));
         };
-        let original_lineage = cell.lineage_id;
         let mut genome = cell.genome.clone();
         let changed_fields = patch
             .apply_to_genome(&mut genome)
             .map_err(|err| WorldError::GenomePatch(err.to_string()))?;
-        genome.lineage_id = original_lineage;
 
         let cell = self
             .cells
             .get_mut(cell_id)
             .ok_or(WorldError::InvalidCell(cell_id))?;
         cell.genome = genome;
-        cell.lineage_id = original_lineage;
-        cell.maintenance_cost_per_area = cell.genome.maintenance_cost_per_area;
         Ok(changed_fields)
     }
 
@@ -397,7 +392,7 @@ impl World {
         let mut rate_sum = 0.0_f64;
         let mut rate_weighted_optimum_sum = 0.0_f64;
         for cell in self.cells.iter() {
-            if cell.lineage_id != lineage_id {
+            if cell.lineage_id() != lineage_id {
                 continue;
             }
             live_count = live_count.saturating_add(1);
@@ -445,8 +440,6 @@ impl World {
 
 fn inspect_genome(genome: &Genome) -> GenomeDetailInspection {
     GenomeDetailInspection {
-        mutation_rate: genome.mutation_rate,
-        maintenance_cost_per_area: genome.maintenance_cost_per_area,
         lineage_id: genome.lineage_id,
         enzyme_count: genome.enzymes.len(),
         min_cell_enzymes: MIN_CELL_ENZYMES,
