@@ -2,6 +2,7 @@ use super::{
     LOCAL_ENVAL_RADIUS, LOCAL_ENVAL_WINDOW_AREA, LOCAL_ENVAL_WINDOW_DIAMETER, TileId, World,
     WorldError,
 };
+use crate::bio::EnvalPool;
 use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER, ElementAmounts};
 use crate::environment;
 use crate::spatial::{BilinearStencil, Position};
@@ -10,6 +11,46 @@ use crate::spatial::{BilinearStencil, Position};
 pub(super) struct TileStencil {
     pub(super) tiles: [usize; 4],
     pub(super) weights: [f32; 4],
+}
+
+const ENVAL_SIDES: [f64; 2] = [1.0, -1.0];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct EnvalReach {
+    tiles: [f32; 4],
+    initial: [f64; 2],
+    pools: [EnvalPool; 2],
+}
+
+impl EnvalReach {
+    pub(super) fn new(enval: &[f32], stencil: &TileStencil) -> Self {
+        let tiles = stencil.tiles.map(|tile| enval[tile]);
+        let mut pools = [EnvalPool::default(); 2];
+        for (value, weight) in tiles.into_iter().zip(stencil.weights) {
+            let (value, weight) = (f64::from(value), f64::from(weight));
+            for (pool, sign) in pools.iter_mut().zip(ENVAL_SIDES) {
+                let magnitude = sign * value;
+                if magnitude >= 0.0 {
+                    pool.held += weight * magnitude;
+                    pool.room += weight;
+                }
+            }
+        }
+        Self {
+            tiles,
+            initial: pools.map(|pool| pool.held),
+            pools,
+        }
+    }
+
+    pub(super) fn pool(&self, side: usize) -> EnvalPool {
+        self.pools[side]
+    }
+
+    pub(super) fn exchange(&mut self, side: usize, taken: f64) {
+        let held = &mut self.pools[side].held;
+        *held = (*held - taken).max(0.0);
+    }
 }
 
 impl World {
@@ -149,32 +190,48 @@ impl World {
         self.avg_enval = (self.enval_sum / self.tile_count as f64) as f32;
     }
 
-    pub(super) fn adjust_enval_with(
-        &mut self,
-        stencil: &TileStencil,
-        delta: f32,
-    ) -> Result<f64, WorldError> {
-        if !delta.is_finite() || delta == 0.0 {
-            return Ok(0.0);
-        }
-        let mut applied = 0.0;
-        let mut result = Ok(());
-        for (tile, weight) in stencil.tiles.into_iter().zip(stencil.weights) {
-            let tile_delta = delta * weight;
-            if tile_delta == 0.0 {
+    pub(super) fn exchange_enval_with(&mut self, stencil: &TileStencil) {
+        let EnvalReach {
+            tiles: captured,
+            initial,
+            pools,
+        } = std::mem::take(&mut self.enval_reach);
+        let mut applied = 0.0_f64;
+        for (side, sign) in ENVAL_SIDES.into_iter().enumerate() {
+            let change = pools[side].held - initial[side];
+            if change == 0.0 {
                 continue;
             }
-            let old = self.enval[tile];
-            let value = old + tile_delta;
-            if !value.is_finite() {
-                result = Err(WorldError::NonFiniteEnvalInput(value));
-                break;
+            let withdraws = change < 0.0;
+            for ((tile, weight), captured) in
+                stencil.tiles.into_iter().zip(stencil.weights).zip(captured)
+            {
+                let magnitude = sign * f64::from(captured);
+                if magnitude < 0.0 || (withdraws && magnitude == 0.0) {
+                    continue;
+                }
+                let weight = f64::from(weight);
+                let share = if withdraws {
+                    weight * magnitude / initial[side]
+                } else {
+                    weight / pools[side].room
+                };
+                let old = self.enval[tile];
+                let value = (f64::from(old) + sign * change * share) as f32;
+                let value = if withdraws && sign * f64::from(value) < 0.0 {
+                    0.0
+                } else {
+                    value
+                };
+                if !value.is_finite() {
+                    continue;
+                }
+                self.enval[tile] = value;
+                applied += f64::from(value) - f64::from(old);
             }
-            self.enval[tile] = value;
-            applied += f64::from(value) - f64::from(old);
         }
         self.enval_sum += applied;
-        result.map(|()| applied)
+        self.enval_ledger.cell_uptake += applied;
     }
 
     pub(super) fn enval_phase(&mut self) {

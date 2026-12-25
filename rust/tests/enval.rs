@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use microcosmcore::{Config, TileId, World};
+use microcosmcore::{Config, Enzyme, Genome, Position, TileId, World};
 
 fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
@@ -36,7 +36,7 @@ fn the_enval_ledger_closes_with_landscape_cells_recharge_and_edits() {
     assert!(ledger.source_inflow != 0.0);
     assert!(ledger.recharge != 0.0);
     assert!(ledger.edits != 0.0);
-    assert!(ledger.cell_uptake != 0.0 || ledger.cell_emission != 0.0);
+    assert!(ledger.cell_uptake != 0.0);
     assert!(world.reaction_counters().successes > 0);
     assert!(world.cell_count() > 0);
     world.check_invariants().unwrap();
@@ -189,4 +189,191 @@ fn enval_ledger_closes_within_its_tolerance() {
         "enval ledger residual {residual:e} exceeds {:e}",
         ledger.closure_tolerance()
     );
+}
+
+const EXCHANGE_TOLERANCE: f64 = 1.0e-5;
+
+fn exchange_world(seed: &str, field: impl Fn(usize, usize) -> f32) -> World {
+    let mut config = small_config(seed, 8, 8);
+    config.element_fields.heterogeneity = 0.0;
+    config.enval_landscape.relaxation_per_second = 0.0;
+    config.enval_recharge.rate_per_second = 0.0;
+    config.enval_diffusivity_per_second = 0.0;
+    config.cell_motion.diffusivity = 0.0;
+    config.catalyst_upkeep_per_sec = 0.0;
+    config.maintenance_per_area_per_sec = 0.0;
+    let mut world = World::new(config).unwrap();
+    for x in 0..8 {
+        for y in 0..8 {
+            let tile = world.tile_id(x, y).unwrap();
+            world.set_tile_enval(tile, field(x, y)).unwrap();
+        }
+    }
+    world
+}
+
+fn spawn_grid(world: &mut World, offset: f32, genome: impl Fn(usize) -> Genome) {
+    for index in 0..16 {
+        let position = Position::new(
+            (index / 4) as f32 * 2.0 + offset,
+            (index % 4) as f32 * 2.0 + offset,
+        );
+        world
+            .spawn_cell_with_genome_at_position(position, genome(index))
+            .unwrap();
+    }
+}
+
+fn coupled(mut enzyme: Enzyme, enval_optimum: f32, enval_throughput: f32) -> Enzyme {
+    enzyme.enval_optimum = enval_optimum;
+    enzyme.enval_sigma = 10.0;
+    enzyme.enval_throughput = enval_throughput;
+    enzyme
+}
+
+fn genome_of(enzymes: Vec<Enzyme>) -> Genome {
+    let mut genome = founder_genome("enval-exchange");
+    genome.enzymes = enzymes;
+    genome
+}
+
+fn step_and_check_exchange(world: &mut World, ticks: u64) {
+    let initial = total_abs_enval(world);
+    for tick in 1..=ticks {
+        let before = enval_field(world);
+        world.step();
+        for (tile, (old, new)) in before.iter().zip(enval_field(world)).enumerate() {
+            assert!(
+                old * new >= 0.0,
+                "tick {tick} tile {tile}: cells flipped {old} to {new}"
+            );
+        }
+        let ledger = world.energy_ledger();
+        let gained = ledger.enval_harvest - ledger.enval_cost;
+        let lost = initial - total_abs_enval(world);
+        assert!(
+            gained - lost <= EXCHANGE_TOLERANCE,
+            "tick {tick}: cells gained {gained}, the field lost only {lost}"
+        );
+    }
+    assert_ledgers_close(world);
+}
+
+#[test]
+fn cells_never_gain_more_enval_energy_than_the_field_loses() {
+    for (offset, expected) in [(0.0, 0.32), (0.5, 1.2746)] {
+        let mut world = exchange_world("enval-overdraw", |_, _| 0.02);
+        spawn_grid(&mut world, offset, |_| {
+            let mut genome = founder_genome("enval-overdraw");
+            for enzyme in &mut genome.enzymes {
+                *enzyme = coupled(*enzyme, 0.02, 5.0);
+                enzyme.rate = 50.0;
+            }
+            genome
+        });
+        let initial = total_abs_enval(&world);
+        step_and_check_exchange(&mut world, 20);
+        let lost = initial - total_abs_enval(&world);
+        assert!(
+            (lost - expected).abs() <= 1.0e-3,
+            "offset {offset}: the field lost {lost}, expected {expected}"
+        );
+    }
+
+    let mut world = exchange_world(
+        "enval-mixed",
+        |x, y| {
+            if (x + y) % 2 == 0 { 0.3 } else { -0.3 }
+        },
+    );
+    spawn_grid(&mut world, 0.3, |index| {
+        let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
+        genome_of(vec![
+            coupled(Enzyme::founder_downhill(), 0.3 * sign, -0.2),
+            coupled(Enzyme::founder_downhill(), -0.3 * sign, -0.1),
+            coupled(Enzyme::founder_engine_forward(), -0.3 * sign, 0.12),
+            coupled(Enzyme::founder_engine_reverse(), 0.3 * sign, 0.12),
+        ])
+    });
+    step_and_check_exchange(&mut world, 300);
+    let ledger = world.energy_ledger();
+    assert!(ledger.enval_harvest > 0.0);
+    assert!(ledger.enval_cost > 0.0);
+}
+
+#[test]
+fn enval_yields_energy_in_proportion_to_the_field_strength() {
+    for (field, expected) in [(0.2_f32, 0.2), (0.4, 0.4), (2.0, 1.0)] {
+        for sign in [1.0, -1.0] {
+            let mut world = exchange_world("enval-yield", |_, _| field * sign);
+            spawn_grid(&mut world, 0.3, |_| {
+                genome_of(vec![coupled(
+                    Enzyme::founder_downhill(),
+                    field * sign,
+                    0.02,
+                )])
+            });
+            let initial = total_abs_enval(&world);
+            step_and_check_exchange(&mut world, 5);
+            let taken = initial - total_abs_enval(&world);
+            assert!(taken > 0.0);
+            let measured = world.energy_ledger().enval_harvest / taken;
+            assert!(
+                (measured - expected).abs() <= 2.0e-3 * expected,
+                "field {field}: {measured} energy per unit of enval, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn producing_enval_costs_exactly_what_it_adds() {
+    let worlds = [1.0_f32, -1.0].map(|sign| {
+        let mut world = exchange_world("enval-production", |_, _| 0.3 * sign);
+        spawn_grid(&mut world, 0.3, |_| {
+            genome_of(vec![coupled(Enzyme::founder_downhill(), 0.3 * sign, -0.2)])
+        });
+        let initial = total_abs_enval(&world);
+        step_and_check_exchange(&mut world, 300);
+        let ledger = world.energy_ledger();
+        let added = total_abs_enval(&world) - initial;
+        assert!(added > 0.0);
+        assert!((added - ledger.enval_cost).abs() <= EXCHANGE_TOLERANCE);
+        assert_eq!(ledger.enval_harvest, 0.0);
+        world
+    });
+    let mirrored = enval_field(&worlds[1])
+        .iter()
+        .map(|value| -value)
+        .collect::<Vec<_>>();
+    assert_eq!(bits(&enval_field(&worlds[0])), bits(&mirrored));
+    assert_eq!(worlds[0].energy_ledger(), worlds[1].energy_ledger());
+}
+
+#[test]
+fn coupled_reactions_need_enval_of_their_own_sign() {
+    for enval_optimum in [0.3_f32, -0.3] {
+        for enval_throughput in [0.2, -0.2] {
+            let run = |field: f32| {
+                let mut world = exchange_world("enval-sign", |_, _| field);
+                spawn_grid(&mut world, 0.3, |_| {
+                    genome_of(vec![coupled(
+                        Enzyme::founder_downhill(),
+                        enval_optimum,
+                        enval_throughput,
+                    )])
+                });
+                let before = enval_field(&world);
+                world.step_many(50);
+                (world, before)
+            };
+            let (opposite, before) = run(-enval_optimum);
+            assert!(opposite.reaction_counters().attempts > 0);
+            assert_eq!(opposite.reaction_counters().successes, 0);
+            assert_eq!(bits(&enval_field(&opposite)), bits(&before));
+            let (matching, before) = run(enval_optimum);
+            assert!(matching.reaction_counters().successes > 0);
+            assert_ne!(bits(&enval_field(&matching)), bits(&before));
+        }
+    }
 }

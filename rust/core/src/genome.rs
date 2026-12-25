@@ -9,10 +9,10 @@ use crate::rng::Rng;
 
 pub const MIN_CELL_ENZYMES: usize = 1;
 pub const MAX_CELL_ENZYMES: usize = 10;
-pub const GENOME_PATCH_SCHEMA: &str = "microcosm.genome_patch.v7";
+pub const GENOME_PATCH_SCHEMA: &str = "microcosm.genome_patch.v8";
 pub const DEFAULT_HALF_SATURATION: f32 = 0.1;
 pub const FOUNDER_ENGINE_RATE: f32 = 0.8;
-pub const FOUNDER_ENGINE_ENVAL_THROUGHPUT: f32 = 0.18;
+pub const FOUNDER_ENGINE_ENVAL_THROUGHPUT: f32 = 0.4;
 const FOUNDER_ENGINE_HARVEST_FRACTION: f32 = 0.65;
 
 const STOICHIOMETRY_EPSILON: f64 = 1.0e-6;
@@ -45,13 +45,10 @@ pub struct Enzyme {
     pub enval_optimum: f32,
     pub enval_sigma: f32,
     pub enval_throughput: f32,
-    pub enval_energy_fraction: f32,
-    pub enval_release_fraction: f32,
-    pub enval_pump: f32,
     pub exposure: f32,
 }
 
-pub const ENZYME_GENE_NAMES: [&str; 13] = [
+pub const ENZYME_GENE_NAMES: [&str; 10] = [
     "rate",
     "half_saturation",
     "energy_harvest_fraction",
@@ -61,14 +58,11 @@ pub const ENZYME_GENE_NAMES: [&str; 13] = [
     "enval_optimum",
     "enval_sigma",
     "enval_throughput",
-    "enval_energy_fraction",
-    "enval_release_fraction",
-    "enval_pump",
     "exposure",
 ];
 
 impl Enzyme {
-    pub fn gene_values(&self) -> [f32; 13] {
+    pub fn gene_values(&self) -> [f32; 10] {
         [
             self.rate,
             self.half_saturation,
@@ -79,9 +73,6 @@ impl Enzyme {
             self.enval_optimum,
             self.enval_sigma,
             self.enval_throughput,
-            self.enval_energy_fraction,
-            self.enval_release_fraction,
-            self.enval_pump,
             self.exposure,
         ]
     }
@@ -104,10 +95,7 @@ impl Enzyme {
             boundary_fraction: 0.0,
             enval_optimum: 0.0,
             enval_sigma: 0.18,
-            enval_throughput: 0.12,
-            enval_energy_fraction: 2.0 / 3.0,
-            enval_release_fraction: 1.0 / 3.0,
-            enval_pump: 0.3,
+            enval_throughput: 0.0,
             exposure: 0.0,
         }
     }
@@ -150,7 +138,6 @@ impl Enzyme {
         enzyme.body_fraction = 0.12;
         enzyme.boundary_fraction = 0.12;
         enzyme.enval_throughput = FOUNDER_ENGINE_ENVAL_THROUGHPUT;
-        enzyme.enval_pump = 0.0;
         enzyme
     }
 
@@ -171,9 +158,6 @@ impl Enzyme {
             ("enval_optimum", self.enval_optimum),
             ("enval_sigma", self.enval_sigma),
             ("enval_throughput", self.enval_throughput),
-            ("enval_energy_fraction", self.enval_energy_fraction),
-            ("enval_release_fraction", self.enval_release_fraction),
-            ("enval_pump", self.enval_pump),
             ("exposure", self.exposure),
         ] {
             if !value.is_finite() {
@@ -194,8 +178,6 @@ impl Enzyme {
             ("secretion_fraction", self.secretion_fraction),
             ("body_fraction", self.body_fraction),
             ("boundary_fraction", self.boundary_fraction),
-            ("enval_energy_fraction", self.enval_energy_fraction),
-            ("enval_release_fraction", self.enval_release_fraction),
             ("exposure", self.exposure),
         ] {
             if !(0.0..=1.0).contains(&value) {
@@ -205,16 +187,6 @@ impl Enzyme {
         if self.secretion_fraction + self.body_fraction + self.boundary_fraction > 1.0 + 1.0e-6 {
             return Err(CatalystError::new(
                 "routing fractions must sum to at most 1",
-            ));
-        }
-        if self.enval_throughput < 0.0 || self.enval_pump < 0.0 {
-            return Err(CatalystError::new(
-                "enval_throughput and enval_pump must be nonnegative",
-            ));
-        }
-        if self.enval_energy_fraction + self.enval_release_fraction > 1.0 + 1.0e-6 {
-            return Err(CatalystError::new(
-                "enval energy and release fractions must sum to at most 1",
             ));
         }
 
@@ -259,12 +231,9 @@ impl Enzyme {
                 *size = (f64::from(*size) * rng.gaussian(0.0, step).exp()) as f32;
             }
         }
-        if rng.chance(rate) {
-            copy.enval_optimum += rng.gaussian(0.0, step) as f32;
-        }
-        for amount in [&mut copy.enval_throughput, &mut copy.enval_pump] {
+        for signed in [&mut copy.enval_optimum, &mut copy.enval_throughput] {
             if rng.chance(rate) {
-                *amount = (*amount + rng.gaussian(0.0, step) as f32).max(0.0);
+                *signed += rng.gaussian(0.0, step) as f32;
             }
         }
         for shares in [
@@ -272,10 +241,6 @@ impl Enzyme {
                 &mut copy.secretion_fraction,
                 &mut copy.body_fraction,
                 &mut copy.boundary_fraction,
-            ][..],
-            &mut [
-                &mut copy.enval_energy_fraction,
-                &mut copy.enval_release_fraction,
             ][..],
             &mut [&mut copy.energy_harvest_fraction][..],
             &mut [&mut copy.exposure][..],
@@ -580,9 +545,6 @@ pub struct EnzymeFieldPatch {
     pub enval_optimum: Option<f32>,
     pub enval_sigma: Option<f32>,
     pub enval_throughput: Option<f32>,
-    pub enval_energy_fraction: Option<f32>,
-    pub enval_release_fraction: Option<f32>,
-    pub enval_pump: Option<f32>,
     pub exposure: Option<f32>,
 }
 
@@ -621,10 +583,7 @@ impl EnzymeFieldPatch {
         set_enzyme_field!(boundary_fraction, probability_f32);
         set_enzyme_field!(enval_optimum, finite_f32);
         set_enzyme_field!(enval_sigma, positive_f32);
-        set_enzyme_field!(enval_throughput, nonnegative_f32);
-        set_enzyme_field!(enval_energy_fraction, probability_f32);
-        set_enzyme_field!(enval_release_fraction, probability_f32);
-        set_enzyme_field!(enval_pump, nonnegative_f32);
+        set_enzyme_field!(enval_throughput, finite_f32);
         set_enzyme_field!(exposure, probability_f32);
         enzyme
             .validate()
@@ -660,15 +619,6 @@ fn positive_f32(name: &str, value: f32) -> Result<f32, GenomePatchError> {
         Ok(value)
     } else {
         Err(GenomePatchError::new(format!("{name} must be > 0")))
-    }
-}
-
-fn nonnegative_f32(name: &str, value: f32) -> Result<f32, GenomePatchError> {
-    let value = finite_f32(name, value)?;
-    if value >= 0.0 {
-        Ok(value)
-    } else {
-        Err(GenomePatchError::new(format!("{name} must be >= 0")))
     }
 }
 

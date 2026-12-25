@@ -222,9 +222,6 @@ impl Fingerprint {
             enval_optimum,
             enval_sigma,
             enval_throughput,
-            enval_energy_fraction,
-            enval_release_fraction,
-            enval_pump,
             exposure,
         } = enzyme;
         self.amounts(reactants);
@@ -239,9 +236,6 @@ impl Fingerprint {
             enval_optimum,
             enval_sigma,
             enval_throughput,
-            enval_energy_fraction,
-            enval_release_fraction,
-            enval_pump,
             exposure,
         ] {
             self.f32(*value);
@@ -254,8 +248,6 @@ impl Fingerprint {
             successes,
             no_substrate,
             energy_delta,
-            enval_input,
-            enval_output,
             executed_metabolic_flux,
             uptake_flux,
             leak_flux,
@@ -267,8 +259,6 @@ impl Fingerprint {
         self.u64(*no_substrate);
         for value in [
             energy_delta,
-            enval_input,
-            enval_output,
             executed_metabolic_flux,
             uptake_flux,
             leak_flux,
@@ -306,7 +296,7 @@ impl Fingerprint {
             chemical_harvest,
             chemical_cost,
             enval_harvest,
-            pump_cost,
+            enval_cost,
             assembly_cost,
             maintenance,
             death_loss,
@@ -318,7 +308,7 @@ impl Fingerprint {
             chemical_harvest,
             chemical_cost,
             enval_harvest,
-            pump_cost,
+            enval_cost,
             assembly_cost,
             maintenance,
             death_loss,
@@ -332,7 +322,6 @@ impl Fingerprint {
             initial_total,
             source_inflow,
             cell_uptake,
-            cell_emission,
             recharge,
             edits,
             recharge_amount,
@@ -342,7 +331,6 @@ impl Fingerprint {
             initial_total,
             source_inflow,
             cell_uptake,
-            cell_emission,
             recharge,
             edits,
             recharge_amount,

@@ -107,8 +107,6 @@ pub struct ReactionCounters {
     pub successes: u64,
     pub no_substrate: u64,
     pub energy_delta: f64,
-    pub enval_input: f64,
-    pub enval_output: f64,
     pub executed_metabolic_flux: f64,
     pub uptake_flux: f64,
     pub leak_flux: f64,
@@ -123,8 +121,6 @@ impl ReactionCounters {
             successes: self.successes.saturating_sub(previous.successes),
             no_substrate: self.no_substrate.saturating_sub(previous.no_substrate),
             energy_delta: self.energy_delta - previous.energy_delta,
-            enval_input: self.enval_input - previous.enval_input,
-            enval_output: self.enval_output - previous.enval_output,
             executed_metabolic_flux: self.executed_metabolic_flux
                 - previous.executed_metabolic_flux,
             uptake_flux: self.uptake_flux - previous.uptake_flux,
@@ -160,7 +156,7 @@ pub struct EnergyLedger {
     pub chemical_harvest: f64,
     pub chemical_cost: f64,
     pub enval_harvest: f64,
-    pub pump_cost: f64,
+    pub enval_cost: f64,
     pub assembly_cost: f64,
     pub maintenance: f64,
     pub death_loss: f64,
@@ -172,7 +168,7 @@ impl EnergyLedger {
             - self.extracted_energy
             - self.chemical_cost
             - self.assembly_cost
-            - self.pump_cost
+            - self.enval_cost
             - self.maintenance
             - self.death_loss
     }
@@ -185,7 +181,7 @@ impl EnergyLedger {
             + self.chemical_cost
             + self.enval_harvest
             + self.assembly_cost
-            + self.pump_cost
+            + self.enval_cost
             + self.maintenance
             + self.death_loss
     }
@@ -202,7 +198,7 @@ impl EnergyLedger {
             ("chemical_harvest", self.chemical_harvest),
             ("chemical_cost", self.chemical_cost),
             ("enval_harvest", self.enval_harvest),
-            ("pump_cost", self.pump_cost),
+            ("enval_cost", self.enval_cost),
             ("assembly_cost", self.assembly_cost),
             ("maintenance", self.maintenance),
             ("death_loss", self.death_loss),
@@ -215,7 +211,6 @@ pub struct EnvalLedger {
     pub initial_total: f64,
     pub source_inflow: f64,
     pub cell_uptake: f64,
-    pub cell_emission: f64,
     pub recharge: f64,
     pub edits: f64,
     pub recharge_amount: f64,
@@ -224,14 +219,13 @@ pub struct EnvalLedger {
 
 impl EnvalLedger {
     pub fn net_change(&self) -> f64 {
-        self.source_inflow + self.cell_uptake + self.cell_emission + self.recharge + self.edits
+        self.source_inflow + self.cell_uptake + self.recharge + self.edits
     }
 
     pub fn magnitude(&self) -> f64 {
         self.initial_total.abs()
             + self.source_inflow.abs()
             + self.cell_uptake.abs()
-            + self.cell_emission.abs()
             + self.recharge.abs()
             + self.edits.abs()
     }
@@ -240,12 +234,11 @@ impl EnvalLedger {
         1.0e-4 * self.magnitude() + 1.0e-6
     }
 
-    pub fn terms(&self) -> [(&'static str, f64); 8] {
+    pub fn terms(&self) -> [(&'static str, f64); 7] {
         [
             ("initial_total", self.initial_total),
             ("source_inflow", self.source_inflow),
             ("cell_uptake", self.cell_uptake),
-            ("cell_emission", self.cell_emission),
             ("recharge", self.recharge),
             ("edits", self.edits),
             ("recharge_amount", self.recharge_amount),
@@ -255,9 +248,10 @@ impl EnvalLedger {
 }
 
 pub fn renewable_coverage(energy: &EnergyLedger, enval: &EnvalLedger) -> f64 {
-    let denominator = energy.enval_harvest + energy.chemical_harvest;
+    let enval_energy = energy.enval_harvest - energy.enval_cost;
+    let denominator = enval_energy + energy.chemical_harvest;
     if denominator > 0.0 {
-        (energy.enval_harvest + enval.recharge_energy) / denominator
+        (enval_energy + enval.recharge_energy) / denominator
     } else {
         0.0
     }

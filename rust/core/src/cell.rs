@@ -84,8 +84,6 @@ pub struct FluxRecord {
     pub delta_cell_energy: f64,
     pub raw_chemical_energy: f64,
     pub enval_energy: f64,
-    pub enval_input: f32,
-    pub enval_output: f32,
     pub local_enval: f32,
     pub enval_optimum: f32,
 }

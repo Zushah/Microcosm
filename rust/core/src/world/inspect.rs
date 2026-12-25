@@ -65,9 +65,6 @@ pub struct EnzymeDetailInspection {
     pub enval_optimum: f32,
     pub enval_sigma: f32,
     pub enval_throughput: f32,
-    pub enval_energy_fraction: f32,
-    pub enval_release_fraction: f32,
-    pub enval_pump: f32,
     pub exposure: f32,
 }
 
@@ -467,9 +464,6 @@ fn inspect_enzyme(index: usize, enzyme: &Enzyme) -> EnzymeDetailInspection {
         enval_optimum: enzyme.enval_optimum,
         enval_sigma: enzyme.enval_sigma,
         enval_throughput: enzyme.enval_throughput,
-        enval_energy_fraction: enzyme.enval_energy_fraction,
-        enval_release_fraction: enzyme.enval_release_fraction,
-        enval_pump: enzyme.enval_pump,
         exposure: enzyme.exposure,
     }
 }

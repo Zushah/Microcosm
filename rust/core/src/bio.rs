@@ -3,8 +3,6 @@ use crate::config::CellBodyConfig;
 use crate::genome::Enzyme;
 use crate::spatial::REFERENCE_CELL_AREA;
 
-pub const ENVAL_PUMP_ENERGY_COST: f64 = 1.0;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FluxOutcome {
     pub requested_extent: f32,
@@ -20,9 +18,19 @@ pub struct FluxOutcome {
     pub raw_chemical_energy: f64,
     pub chemical_energy_delta: f64,
     pub enval_energy: f64,
-    pub pump_cost: f64,
-    pub enval_input: f32,
-    pub enval_output: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnvalPool {
+    pub held: f64,
+    pub room: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReactantPool<'a> {
+    pub elements: &'a ElementAmounts,
+    pub extent: f64,
+    pub enval: EnvalPool,
 }
 
 #[inline]
@@ -45,9 +53,7 @@ pub struct FluxExtent {
     pub raw_chemical_energy: f64,
     pub chemical_energy_delta: f64,
     pub enval_energy: f64,
-    pub pump_cost: f64,
-    pub enval_input: f32,
-    pub enval_output: f32,
+    pub enval_taken: f64,
 }
 
 impl FluxExtent {
@@ -90,9 +96,6 @@ impl FluxExtent {
             raw_chemical_energy: self.raw_chemical_energy,
             chemical_energy_delta: self.chemical_energy_delta,
             enval_energy: self.enval_energy,
-            pump_cost: self.pump_cost,
-            enval_input: self.enval_input,
-            enval_output: self.enval_output,
         }
     }
 }
@@ -143,17 +146,13 @@ fn element_mask(values: &[f32; ELEMENT_COUNT], present: impl Fn(f32) -> bool) ->
 pub struct EnzymeTerms {
     pub reactant_mask: u8,
     pub product_mask: u8,
+    pub enval_side: usize,
     rate_extent: f64,
     half_saturation: f64,
     reactant_energy: f64,
     product_energy: f64,
     product_total: f64,
-    polarity: f64,
-    pump_per_extent: f64,
-    aligned_available: f64,
     throughput: f64,
-    energy_fraction: f64,
-    release_fraction: f64,
     harvest_fraction: f64,
     secretion_fraction: f64,
     body_fraction: f64,
@@ -164,21 +163,20 @@ impl EnzymeTerms {
     #[inline]
     pub fn new(enzyme: &Enzyme, cell: &FluxCell, dt_seconds: f64) -> Self {
         let enval_factor = f64::from(compute_enval_factor_at(enzyme, cell.local_enval));
-        let polarity = enval_polarity(enzyme.enval_optimum);
         Self {
             reactant_mask: element_mask(enzyme.reactants.as_array(), |value| value > 0.0),
             product_mask: element_mask(enzyme.products.as_array(), |value| value != 0.0),
+            enval_side: usize::from(enzyme.enval_optimum < 0.0),
             rate_extent: f64::from(enzyme.rate) * dt_seconds * enval_factor,
             half_saturation: f64::from(enzyme.half_saturation),
             reactant_energy: enzyme.reactants.intrinsic_energy(),
             product_energy: enzyme.products.intrinsic_energy(),
             product_total: enzyme.products.total(),
-            polarity: f64::from(polarity),
-            pump_per_extent: f64::from(enzyme.enval_pump) * f64::from(polarity.abs()),
-            aligned_available: f64::from((polarity * cell.local_enval).max(0.0)),
-            throughput: f64::from(enzyme.enval_throughput),
-            energy_fraction: f64::from(enzyme.enval_energy_fraction),
-            release_fraction: f64::from(enzyme.enval_release_fraction),
+            throughput: if enzyme.enval_optimum == 0.0 {
+                0.0
+            } else {
+                f64::from(enzyme.enval_throughput)
+            },
             harvest_fraction: f64::from(enzyme.energy_harvest_fraction),
             secretion_fraction: f64::from(enzyme.secretion_fraction),
             body_fraction: f64::from(enzyme.body_fraction),
@@ -191,10 +189,9 @@ impl EnzymeTerms {
 pub fn compute_extent(
     terms: &EnzymeTerms,
     enzyme: &Enzyme,
-    reservoir: &ElementAmounts,
+    pool: ReactantPool,
     cell_energy: f64,
     capacity_fraction: f64,
-    pool_extent: f64,
     cell: &FluxCell,
 ) -> Option<FluxExtent> {
     let reactive = (0.0..f64::INFINITY).contains(&cell_energy) && capacity_fraction > 0.0;
@@ -203,13 +200,13 @@ pub fn compute_extent(
     }
 
     let reactants = enzyme.reactants.as_array();
-    let available_amounts = reservoir.as_array();
+    let available_amounts = pool.elements.as_array();
     let mut substrate_limit = f64::INFINITY;
     let mut limiting = f64::INFINITY;
     for index in mask_elements(terms.reactant_mask) {
         let coefficient = reactants[index];
         let available = f64::from(available_amounts[index]);
-        let per_extent = available / pool_extent;
+        let per_extent = available / pool.extent;
         let (by_amount, by_concentration) = if coefficient == 1.0 {
             (available, per_extent)
         } else {
@@ -223,12 +220,19 @@ pub fn compute_extent(
             limiting = by_concentration;
         }
     }
+    if terms.throughput > 0.0 {
+        let per_extent = pool.enval.held / terms.throughput;
+        substrate_limit = substrate_limit.min(per_extent);
+        limiting = limiting.min(per_extent);
+    } else if terms.throughput < 0.0 && pool.enval.room <= 0.0 {
+        return None;
+    }
     if !(substrate_limit > 0.0 && substrate_limit < f64::INFINITY) {
         return None;
     }
 
-    let saturates = pool_extent > 0.0
-        && pool_extent < f64::INFINITY
+    let saturates = pool.extent > 0.0
+        && pool.extent < f64::INFINITY
         && limiting > 0.0
         && limiting < f64::INFINITY;
     let saturation = if saturates {
@@ -243,42 +247,38 @@ pub fn compute_extent(
     }
 
     let energy_deficit_per_extent = (terms.product_energy - terms.reactant_energy).max(0.0);
-    let pump_cost_per_extent = ENVAL_PUMP_ENERGY_COST * terms.pump_per_extent;
     let energy_density = cell_energy / cell.cell_area;
     let assembly_saturation = energy_density / (cell.assembly_half_saturation + energy_density);
     let body_fraction = terms.body_fraction * assembly_saturation;
     let boundary_fraction = terms.boundary_fraction * assembly_saturation;
     let assembly_cost_per_extent =
         cell.assembly_energy_per_unit * terms.product_total * (body_fraction + boundary_fraction);
-    let cost_per_extent =
-        energy_deficit_per_extent + pump_cost_per_extent + assembly_cost_per_extent;
-    let aligned_available = terms.aligned_available;
-
-    let executed_extent = affordable_extent(
-        requested_extent,
-        cost_per_extent,
-        cell_energy,
-        aligned_available,
-        terms.throughput,
-        terms.energy_fraction,
-    );
+    let enval_energy_per_extent = if terms.throughput > 0.0 {
+        pool.enval.held.min(1.0) * terms.throughput
+    } else {
+        terms.throughput
+    };
+    let net_cost_per_extent =
+        energy_deficit_per_extent + assembly_cost_per_extent - enval_energy_per_extent;
+    let executed_extent = if net_cost_per_extent > 0.0 {
+        requested_extent.min(cell_energy / net_cost_per_extent)
+    } else {
+        requested_extent
+    };
     if executed_extent <= 1.0e-12 {
         return None;
     }
 
-    let input_magnitude = aligned_available.min(terms.throughput * executed_extent);
-    let enval_energy = input_magnitude * terms.energy_fraction;
-    let output_magnitude =
-        input_magnitude * terms.release_fraction + terms.pump_per_extent * executed_extent;
+    let enval_taken = terms.throughput * executed_extent;
+    let enval_energy = enval_energy_per_extent * executed_extent;
     let raw_chemical_energy = (terms.reactant_energy - terms.product_energy) * executed_extent;
     let chemical_energy_delta = if raw_chemical_energy >= 0.0 {
         raw_chemical_energy * terms.harvest_fraction
     } else {
         raw_chemical_energy
     };
-    let pump_cost = pump_cost_per_extent * executed_extent;
     let assembly_cost = assembly_cost_per_extent * executed_extent;
-    let energy_delta = chemical_energy_delta + enval_energy - pump_cost - assembly_cost;
+    let energy_delta = chemical_energy_delta + enval_energy - assembly_cost;
     let secretion_fraction = terms.secretion_fraction;
 
     Some(FluxExtent {
@@ -293,49 +293,6 @@ pub fn compute_extent(
         raw_chemical_energy,
         chemical_energy_delta,
         enval_energy,
-        pump_cost,
-        enval_input: (terms.polarity * input_magnitude) as f32,
-        enval_output: (-terms.polarity * output_magnitude) as f32,
+        enval_taken,
     })
-}
-
-#[inline]
-fn affordable_extent(
-    requested_extent: f64,
-    cost_per_extent: f64,
-    cell_energy: f64,
-    aligned_available: f64,
-    enval_throughput: f64,
-    enval_energy_fraction: f64,
-) -> f64 {
-    let supported = |extent: f64| {
-        let input_magnitude = aligned_available.min(enval_throughput * extent);
-        let enval_energy = input_magnitude * enval_energy_fraction;
-        cost_per_extent * extent <= cell_energy + enval_energy
-    };
-    if cost_per_extent > 0.0 && !supported(requested_extent) {
-        let mut extent =
-            (cell_energy + enval_energy_fraction * aligned_available) / cost_per_extent;
-        let net_cost_per_extent = cost_per_extent - enval_energy_fraction * enval_throughput;
-        if net_cost_per_extent > 0.0 {
-            extent = extent.min(cell_energy / net_cost_per_extent);
-        }
-        let mut extent = extent.clamp(0.0, requested_extent);
-        while extent > 0.0 && !supported(extent) {
-            extent = extent.next_down();
-        }
-        extent
-    } else {
-        requested_extent
-    }
-}
-
-fn enval_polarity(enval_optimum: f32) -> f32 {
-    if enval_optimum > 0.0 {
-        1.0
-    } else if enval_optimum < 0.0 {
-        -1.0
-    } else {
-        0.0
-    }
 }

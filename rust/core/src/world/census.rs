@@ -33,6 +33,7 @@ impl World {
             std::array::from_fn(|_| Vec::with_capacity(total_enzymes));
         let mut stoichiometric_entries = Vec::with_capacity(total_enzymes);
         let mut zero_exposure_enzymes = 0_usize;
+        let mut enval_producers = 0_usize;
         let mut exposed_cells = 0_usize;
         let mut kinds = BTreeMap::<KindKey, KindAccumulator>::new();
         let mut cell_kinds = Vec::<KindKey>::new();
@@ -50,6 +51,9 @@ impl World {
                 stoichiometric_entries.push(stoichiometric_entry_count(enzyme) as f64);
                 if enzyme.exposure == 0.0 {
                     zero_exposure_enzymes += 1;
+                }
+                if enzyme.enval_throughput < 0.0 && enzyme.enval_optimum != 0.0 {
+                    enval_producers += 1;
                 }
                 exposed |= enzyme.exposure > 0.0;
                 let key = reaction_kind_key(enzyme);
@@ -70,6 +74,10 @@ impl World {
             }
         }
 
+        let mut reaction_types = BTreeMap::new();
+        for ((reactant, product, _), kind) in &kinds {
+            *reaction_types.entry((*reactant, *product)).or_insert(0) += kind.enzymes;
+        }
         let mut reaction_kinds = kinds
             .into_iter()
             .map(|((reactant, product, coupling), kind)| ReactionKind {
@@ -134,6 +142,8 @@ impl World {
             zero_exposure_enzyme_fraction: fraction(zero_exposure_enzymes, total_enzymes),
             exposed_cell_fraction: fraction(exposed_cells, live_cells),
             reaction_kinds,
+            effective_reaction_types: effective_count(&reaction_types),
+            enval_producer_fraction: fraction(enval_producers, total_enzymes),
             field_mean_per_tile,
             in_cells: stats.intracellular_element_amounts,
             total_matter,
@@ -195,6 +205,21 @@ fn fraction(part: usize, whole: usize) -> f64 {
     }
 }
 
+fn effective_count(counts: &BTreeMap<(Option<usize>, Option<usize>), usize>) -> f64 {
+    let total = counts.values().sum::<usize>();
+    if total == 0 {
+        return 0.0;
+    }
+    let entropy = counts
+        .values()
+        .map(|count| {
+            let share = *count as f64 / total as f64;
+            -share * share.ln()
+        })
+        .sum::<f64>();
+    entropy.exp()
+}
+
 fn stoichiometric_entry_count(enzyme: &Enzyme) -> usize {
     enzyme
         .reactants
@@ -216,7 +241,7 @@ fn dominant_element(amounts: &ElementAmounts) -> Option<usize> {
 }
 
 fn reaction_kind_key(enzyme: &Enzyme) -> KindKey {
-    let coupling = if enzyme.enval_throughput > 0.0 {
+    let coupling = if enzyme.enval_throughput != 0.0 {
         if enzyme.enval_optimum > 0.0 {
             1
         } else if enzyme.enval_optimum < 0.0 {

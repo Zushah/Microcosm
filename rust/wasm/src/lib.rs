@@ -109,7 +109,7 @@ pub struct WasmStats {
     pub energy_chemical_harvest: f64,
     pub energy_chemical_cost: f64,
     pub energy_enval_harvest: f64,
-    pub energy_pump_cost: f64,
+    pub energy_enval_cost: f64,
     pub energy_assembly_cost: f64,
     pub energy_maintenance: f64,
     pub energy_death_loss: f64,
@@ -117,7 +117,6 @@ pub struct WasmStats {
     pub renewable_coverage: f64,
     pub enval_source_inflow: f64,
     pub enval_cell_uptake: f64,
-    pub enval_cell_emission: f64,
     pub enval_recharge: f64,
     pub enval_edits: f64,
     pub recharge_amount: f64,
@@ -222,7 +221,7 @@ impl From<&WorldStats> for WasmStats {
             energy_chemical_harvest: stats.energy_ledger.chemical_harvest,
             energy_chemical_cost: stats.energy_ledger.chemical_cost,
             energy_enval_harvest: stats.energy_ledger.enval_harvest,
-            energy_pump_cost: stats.energy_ledger.pump_cost,
+            energy_enval_cost: stats.energy_ledger.enval_cost,
             energy_assembly_cost: stats.energy_ledger.assembly_cost,
             energy_maintenance: stats.energy_ledger.maintenance,
             energy_death_loss: stats.energy_ledger.death_loss,
@@ -230,7 +229,6 @@ impl From<&WorldStats> for WasmStats {
             renewable_coverage: stats.renewable_coverage,
             enval_source_inflow: stats.enval_ledger.source_inflow,
             enval_cell_uptake: stats.enval_ledger.cell_uptake,
-            enval_cell_emission: stats.enval_ledger.cell_emission,
             enval_recharge: stats.enval_ledger.recharge,
             enval_edits: stats.enval_ledger.edits,
             recharge_amount: stats.enval_ledger.recharge_amount,
@@ -906,7 +904,7 @@ pub extern "C" fn microcosm_inspect_cell_detail(handle: u32, cell_id: u32, flux_
             set_serialized_query_result(
                 &mut runtime,
                 json!({
-                    "schema": "microcosm.cell_detail.v2",
+                    "schema": "microcosm.cell_detail.v3",
                     "kind": "cell_detail",
                     "cell_detail": info
                 }),
@@ -972,7 +970,7 @@ pub extern "C" fn microcosm_inspect_cell_fluxes(handle: u32, cell_id: u32, flux_
             set_serialized_query_result(
                 &mut runtime,
                 json!({
-                    "schema": "microcosm.cell_fluxes.v1",
+                    "schema": "microcosm.cell_fluxes.v2",
                     "kind": "cell_fluxes",
                     "cell_id": cell_id,
                     "recent_fluxes": info

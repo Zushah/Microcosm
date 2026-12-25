@@ -8,7 +8,7 @@ use microcosmcore::{
     load_from_path, save_to_path,
 };
 
-const GOLDEN_FINGERPRINT: &str = "19fb33a8e4095631";
+const GOLDEN_FINGERPRINT: &str = "69620bc4c635144c";
 
 fn golden_world() -> World {
     let config = small_config("fingerprint-golden", 64, 48);
@@ -458,8 +458,11 @@ fn founder_census_matches_founder_design() {
     let mut expected = std::collections::BTreeMap::new();
     for genome in &genomes {
         for enzyme in &genome.enzymes {
-            assert!(enzyme.enval_throughput > 0.0);
-            let coupling = enzyme.enval_optimum.signum() as i8;
+            let coupling = if enzyme.enval_throughput == 0.0 {
+                0
+            } else {
+                enzyme.enval_optimum.signum() as i8
+            };
             let key = (
                 dominant(&enzyme.reactants).map(Element::index),
                 dominant(&enzyme.products).map(Element::index),
@@ -487,6 +490,12 @@ fn founder_census_matches_founder_design() {
     assert!(expected.is_empty(), "missing kinds {expected:?}");
     assert_eq!(by_design.len(), design.len());
     assert!(by_design.values().all(|enzymes| *enzymes == founders));
+    let types = census.effective_reaction_types;
+    assert!(
+        (types - design.len() as f64).abs() <= 1.0e-9,
+        "{types} effective reaction types"
+    );
+    assert_eq!(census.enval_producer_fraction, 0.0);
 
     let generation = census.generation.as_ref().unwrap();
     assert_eq!((generation.min, generation.max), (0.0, 0.0));
@@ -558,6 +567,8 @@ fn census_of_empty_world_has_no_spreads() {
     assert!(census.stoichiometric_entries_per_enzyme.is_none());
     assert!(census.enzyme_genes.iter().all(|gene| gene.spread.is_none()));
     assert!(census.reaction_kinds.is_empty());
+    assert_eq!(census.effective_reaction_types, 0.0);
+    assert_eq!(census.enval_producer_fraction, 0.0);
     assert_eq!(census.zero_exposure_enzyme_fraction, 0.0);
     assert_eq!(census.exposed_cell_fraction, 0.0);
     fn null_paths(value: &serde_json::Value, path: String, found: &mut Vec<String>) {

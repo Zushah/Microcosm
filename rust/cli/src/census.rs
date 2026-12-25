@@ -10,8 +10,13 @@ use crate::seeds::run_seeds;
 use crate::table::print_table;
 use crate::viability::{ViabilityMonitor, ViabilityResult, create_world, verdict_label};
 
-pub const CENSUS_SCHEMA: &str = "microcosm.census.v2";
-const KIND_TABLE_GENES: [&str; 3] = ["rate", "energy_harvest_fraction", "enval_sigma"];
+pub const CENSUS_SCHEMA: &str = "microcosm.census.v3";
+const KIND_TABLE_GENES: [&str; 4] = [
+    "rate",
+    "energy_harvest_fraction",
+    "enval_sigma",
+    "enval_throughput",
+];
 
 struct CensusRun {
     seed: String,
@@ -225,7 +230,15 @@ fn print_census_run(run: &CensusRun, options: &CensusOptions) {
         "dom_share",
     ];
     header.extend(["A", "B", "C", "D", "E", "F"]);
-    header.extend(["enval_mu", "enval_sd", "flat", "coverage", "matter_drift"]);
+    header.extend([
+        "rx_types",
+        "producers",
+        "enval_mu",
+        "enval_sd",
+        "flat",
+        "coverage",
+        "matter_drift",
+    ]);
     let rows = run
         .samples
         .iter()
@@ -247,6 +260,8 @@ fn print_census_run(run: &CensusRun, options: &CensusOptions) {
                     .map(|value| format!("{value:.3}")),
             );
             row.extend([
+                format!("{:.2}", sample.effective_reaction_types),
+                format!("{:.3}", sample.enval_producer_fraction),
                 format!("{:+.4}", sample.enval_mean),
                 format!("{:.4}", sample.enval_std_dev),
                 format!("{:.3}", sample.enval_flattening),

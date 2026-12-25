@@ -175,9 +175,9 @@ fn an_enzyme_with_zero_optimum_never_touches_the_enval_field() {
     );
     let enval = world.enval_ledger();
     assert_eq!(enval.cell_uptake, 0.0);
-    assert_eq!(enval.cell_emission, 0.0);
     let energy = world.energy_ledger();
     assert_eq!(energy.enval_harvest, 0.0);
+    assert_eq!(energy.enval_cost, 0.0);
     assert!(energy.chemical_harvest > 0.0);
     assert!(world.reaction_counters().successes > 0);
     assert_ledgers_close(&world);

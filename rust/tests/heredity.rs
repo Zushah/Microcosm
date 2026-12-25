@@ -26,9 +26,6 @@ fn genes(enzyme: &Enzyme) -> Vec<f32> {
         enzyme.enval_optimum,
         enzyme.enval_sigma,
         enzyme.enval_throughput,
-        enzyme.enval_energy_fraction,
-        enzyme.enval_release_fraction,
-        enzyme.enval_pump,
         enzyme.exposure,
     ]);
     genes
@@ -187,16 +184,16 @@ fn mixed_enzymes_keep_their_totals() {
 }
 
 #[test]
-fn shares_and_amounts_can_return_to_exactly_zero() {
+fn shares_can_return_to_exactly_zero_and_throughput_reaches_both_signs() {
     let mut founder = founder_genome("exact-zeros");
     for enzyme in &mut founder.enzymes {
         enzyme.exposure = 0.1;
         enzyme.secretion_fraction = 0.08;
-        assert!(enzyme.enval_throughput > 0.0);
     }
     founder.validate().unwrap();
     let mut rng = Rng::from_seed_str("exact-zeros");
-    let mut zeros = [false; 3];
+    let mut zeros = [false; 2];
+    let mut signs = [false; 2];
     for _ in 0..100 {
         let mut genome = founder.clone();
         for _ in 0..200 {
@@ -204,14 +201,13 @@ fn shares_and_amounts_can_return_to_exactly_zero() {
             for enzyme in &genome.enzymes {
                 zeros[0] |= enzyme.exposure == 0.0;
                 zeros[1] |= enzyme.secretion_fraction == 0.0;
-                zeros[2] |= enzyme.enval_throughput == 0.0;
+                signs[0] |= enzyme.enval_throughput > 0.0;
+                signs[1] |= enzyme.enval_throughput < 0.0;
             }
         }
     }
-    assert_eq!(
-        zeros, [true; 3],
-        "exposure, secretion, throughput reached zero"
-    );
+    assert_eq!(zeros, [true; 2], "exposure, secretion reached zero");
+    assert_eq!(signs, [true; 2], "throughput reached both signs");
 }
 
 #[test]
@@ -295,7 +291,7 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
     let lineage = world.cell(id).unwrap().lineage_id();
     let patch = parse(&format!(
         r#"{{"schema":"{GENOME_PATCH_SCHEMA}","enzymes":[
-            {{"op":"update","index":0,"fields":{{"rate":1.25,"exposure":0.375,"enval_optimum":-0.5}}}},
+            {{"op":"update","index":0,"fields":{{"rate":1.25,"exposure":0.375,"enval_optimum":-0.5,"enval_throughput":-0.25}}}},
             {{"op":"append","enzyme":{{"rate":0.75,"reactants":[0,1,0,0,0,0],"products":[0,0,1,0,0,0]}}}}
         ]}}"#
     ));
@@ -305,6 +301,7 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
         "enzyme[0].rate",
         "enzyme[0].exposure",
         "enzyme[0].enval_optimum",
+        "enzyme[0].enval_throughput",
     ] {
         assert!(result.changed_fields.iter().any(|changed| changed == field));
     }
@@ -315,6 +312,7 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
     assert_eq!(enzymes[0].rate, 1.25);
     assert_eq!(enzymes[0].exposure, 0.375);
     assert_eq!(enzymes[0].enval_optimum, -0.5);
+    assert_eq!(enzymes[0].enval_throughput, -0.25);
     let appended = enzymes.last().unwrap();
     assert_eq!(appended.rate, 0.75);
     assert_eq!(appended.reactants, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
@@ -324,12 +322,12 @@ fn genome_patches_round_trip_and_reject_old_schemas() {
 
     let genome = world.cell(id).unwrap().genome.clone();
     let stale = parse(
-        r#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#,
+        r#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#,
     );
     assert!(world.apply_cell_genome_patch(id, &stale).is_err());
     assert_eq!(world.cell(id).unwrap().genome, genome);
     for unknown in [
-        r#"{"schema":"microcosm.genome_patch.v7","colour":"red"}"#,
+        r#"{"schema":"microcosm.genome_patch.v8","colour":"red"}"#,
         r#"{"genome":{"mutation_rate":0.5}}"#,
         r#"{"enzymes":[{"op":"update","index":0,"fields":{"level":7}}]}"#,
         r#"{"enzymes":[{"op":"update","index":0,"fields":{"rate":1.0},"extra":1}]}"#,

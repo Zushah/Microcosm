@@ -2,8 +2,9 @@
 
 All committed changes to the [`Zushah/Microcosm`](https://github.com/Zushah/Microcosm) code repository are recorded here.
 
-## 18. [`v0.14.0`](https://github.com/Zushah/Microcosm/commits/main/?since=2026-11-23&until=2026-12-23) 2026-12-23
-- [`current`](https://github.com/Zushah/Microcosm/commit/HEAD) Replace ad hoc mutation steps with a single mutation law
+## 18. [`v0.14.0`](https://github.com/Zushah/Microcosm/commits/main/?since=2026-11-23&until=2026-12-25) 2026-12-25
+- [`current`](https://github.com/Zushah/Microcosm/commit/HEAD) Replace enval pumping with a single exchange law
+- [`ec1fd31`](https://github.com/Zushah/Microcosm/commit/ec1fd31) Replace ad hoc mutation steps with a single mutation law
 - [`fcf0eca`](https://github.com/Zushah/Microcosm/commit/fcf0eca) Add a web worker that runs the simulation
 - [`18b2a13`](https://github.com/Zushah/Microcosm/commit/18b2a13) Bump WasmGPU from v0.10.0 to v0.11.0 and Chalkboard from v3.1.0 to v3.2.0
 - [`1812d4d`](https://github.com/Zushah/Microcosm/commit/1812d4d) Add an evolution census

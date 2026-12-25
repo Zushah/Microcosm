@@ -16,7 +16,7 @@ const VIABILITY_MIN_LIVE_AFTER_TICK: u64 = 1_000;
 pub const VIABILITY_MAX_CELLS_PER_TILE: f64 = 0.75;
 const VIABILITY_MIN_RENEWABLE_COVERAGE: f64 = 0.25;
 const VIABILITY_RADIUS_MEDIAN_RANGE: std::ops::RangeInclusive<f32> = 0.2..=1.0;
-const VIABILITY_MAX_RADIUS: f32 = 4.0;
+const VIABILITY_MAX_RADIUS_P95: f32 = 2.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct ViabilityResult {
@@ -225,11 +225,11 @@ impl ViabilityMonitor {
             result.min_median_seen = result.min_median_seen.min(stats.radius_median);
             result.max_median_seen = result.max_median_seen.max(stats.radius_median);
             if !VIABILITY_RADIUS_MEDIAN_RANGE.contains(&stats.radius_median)
-                || stats.radius_max > VIABILITY_MAX_RADIUS
+                || stats.radius_p95 > VIABILITY_MAX_RADIUS_P95
             {
                 result.survival_failures.push(format!(
-                    "sizes out of bounds at tick {tick}: median={} max={}",
-                    stats.radius_median, stats.radius_max
+                    "sizes out of bounds at tick {tick}: median={} p95={} max={}",
+                    stats.radius_median, stats.radius_p95, stats.radius_max
                 ));
                 return false;
             }

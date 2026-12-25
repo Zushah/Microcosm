@@ -96,10 +96,10 @@ fn the_javascript_stats_layout_matches_wasm_stats() {
         metabolic_enzyme_attempts: u64, spatial_candidate_checks: u64,
         overlap_candidates: u64, overlap_corrections: u64, energy_founder: f64,
         energy_injected: f64, energy_extracted: f64, energy_chemical_harvest: f64,
-        energy_chemical_cost: f64, energy_enval_harvest: f64, energy_pump_cost: f64, energy_assembly_cost: f64,
+        energy_chemical_cost: f64, energy_enval_harvest: f64, energy_enval_cost: f64, energy_assembly_cost: f64,
         energy_maintenance: f64, energy_death_loss: f64,
         energy_ledger_residual: f64, renewable_coverage: f64, enval_source_inflow: f64,
-        enval_cell_uptake: f64, enval_cell_emission: f64, enval_recharge: f64,
+        enval_cell_uptake: f64, enval_recharge: f64,
         enval_edits: f64, recharge_amount: f64, recharge_energy: f64, mean_exposure: f64,
         max_exposure: f32, exposed_cell_count: u32, contact_pairs: u64,
         cross_lineage_contact_pairs: u64, field_surface_extent: f64,
@@ -297,7 +297,7 @@ fn inspection_exports_return_their_schemas() {
     assert_eq!(pick["cell_id"], 0);
 
     let detail = cell_detail(handle, 0);
-    assert_eq!(detail["schema"], "microcosm.cell_detail.v2");
+    assert_eq!(detail["schema"], "microcosm.cell_detail.v3");
     assert_eq!(detail["cell_detail"]["cell"]["cell_id"], 0);
     assert!(
         detail["cell_detail"]["maintenance_per_sec"]
@@ -320,7 +320,7 @@ fn inspection_exports_return_their_schemas() {
     assert_eq!(microcosm_step_no_stats(handle, 5), STATUS_OK);
     assert_eq!(microcosm_inspect_cell_fluxes(handle, 0, 4), STATUS_OK);
     let fluxes = query_json();
-    assert_eq!(fluxes["schema"], "microcosm.cell_fluxes.v1");
+    assert_eq!(fluxes["schema"], "microcosm.cell_fluxes.v2");
     assert_eq!(fluxes["recent_fluxes"]["limit"], 4);
     assert!(fluxes["recent_fluxes"]["fluxes"].as_array().is_some());
 
@@ -389,7 +389,7 @@ fn genome_patch_exports_apply_atomically() {
     let _guard = lock();
     let handle = create(r#"{"seed":"wasm-genome-patch","width":8,"height":6,"initial_cells":4}"#);
 
-    let patch = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":0.625}}]}"#;
+    let patch = br#"{"schema":"microcosm.genome_patch.v8","enzymes":[{"op":"update","index":0,"fields":{"rate":0.625}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, patch.as_ptr(), patch.len()),
         STATUS_OK
@@ -404,7 +404,7 @@ fn genome_patch_exports_apply_atomically() {
         0.625
     );
 
-    let brush = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":0.375}}]}"#;
+    let brush = br#"{"schema":"microcosm.genome_patch.v8","enzymes":[{"op":"update","index":0,"fields":{"rate":0.375}}]}"#;
     assert_eq!(
         microcosm_apply_genome_brush(handle, 4, 3, 8, 6, brush.as_ptr(), brush.len()),
         STATUS_OK
@@ -422,7 +422,7 @@ fn genome_patch_exports_apply_atomically() {
     }
 
     let genome = cell_detail(handle, 0)["cell_detail"]["genome"].clone();
-    let invalid = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}},{"op":"update","index":1,"fields":{"exposure":1.5}}]}"#;
+    let invalid = br#"{"schema":"microcosm.genome_patch.v8","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}},{"op":"update","index":1,"fields":{"exposure":1.5}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, invalid.as_ptr(), invalid.len()),
         STATUS_WORLD_ERROR
@@ -431,7 +431,7 @@ fn genome_patch_exports_apply_atomically() {
         microcosm_apply_genome_brush(handle, 4, 3, 8, 6, invalid.as_ptr(), invalid.len()),
         STATUS_WORLD_ERROR
     );
-    let stale = br#"{"schema":"microcosm.genome_patch.v6","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#;
+    let stale = br#"{"schema":"microcosm.genome_patch.v7","enzymes":[{"op":"update","index":0,"fields":{"rate":2.0}}]}"#;
     assert_eq!(
         microcosm_apply_cell_genome_patch(handle, 0, stale.as_ptr(), stale.len()),
         STATUS_WORLD_ERROR

@@ -31,6 +31,7 @@ mod invariants;
 mod mechanics;
 mod stats;
 
+use fields::EnvalReach;
 use mechanics::{BinnedCell, CompactCell};
 
 pub use inspect::{
@@ -146,9 +147,7 @@ pub struct World {
     #[serde(skip, default)]
     enval_smoothed_current: bool,
     #[serde(skip, default)]
-    pending_enval_uptake: f64,
-    #[serde(skip, default)]
-    pending_enval_emission: f64,
+    enval_reach: EnvalReach,
     #[serde(skip, default)]
     pending_secretion: ElementAmounts,
     #[serde(skip, default)]
@@ -234,8 +233,7 @@ impl World {
             enval_smoothed: Vec::new(),
             enval_smoothing_scratch: Vec::new(),
             enval_smoothed_current: false,
-            pending_enval_uptake: 0.0,
-            pending_enval_emission: 0.0,
+            enval_reach: EnvalReach::default(),
             pending_secretion: ElementAmounts::ZERO,
             pending_secretion_mask: 0,
             lineage_counters: BTreeMap::new(),

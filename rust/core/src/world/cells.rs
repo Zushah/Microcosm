@@ -1,6 +1,6 @@
-use super::fields::{TileStencil, sample_smoothed_enval};
+use super::fields::{EnvalReach, TileStencil, sample_smoothed_enval};
 use super::{LYSIS_ATTRIBUTION_TICKS, MAX_TRANSPORT_FRACTION, MIN_DAUGHTER_BODY, World};
-use crate::bio::{self, EnzymeTerms, FluxCell, FluxExtent, mask_elements};
+use crate::bio::{self, EnzymeTerms, FluxCell, FluxExtent, ReactantPool, mask_elements};
 use crate::cell::{Cell, CellId, FluxRecord, ReactionSite};
 use crate::chem::{ELEMENT_COUNT, ELEMENT_ORDER, ELEMENT_POLARITIES, ElementAmounts};
 use crate::genome::Enzyme;
@@ -58,6 +58,7 @@ impl World {
         let enzymes = std::mem::take(&mut cell.genome.enzymes);
         let stencil = self.canonical_tile_stencil(position);
         debug_assert!(self.enval_smoothed_current);
+        self.enval_reach = EnvalReach::new(&self.enval, &stencil);
         let local_enval = sample_smoothed_enval(&self.enval_smoothed, &stencil);
         let context = CellReactionContext {
             cell_id,
@@ -89,10 +90,13 @@ impl World {
             let Some(flux) = bio::compute_extent(
                 &terms[catalyst_index],
                 enzyme,
-                &cell.internal_elements,
+                ReactantPool {
+                    elements: &cell.internal_elements,
+                    extent: context.flux_cell.cell_area,
+                    enval: self.enval_reach.pool(terms[catalyst_index].enval_side),
+                },
                 energy_before,
                 1.0 - f64::from(enzyme.exposure),
-                context.flux_cell.cell_area,
                 &context.flux_cell,
             ) else {
                 self.reaction_counters.no_substrate += 1;
@@ -135,7 +139,7 @@ impl World {
         }
         self.step_surface_catalysis(&context, &enzymes, &terms);
         self.enzyme_terms = terms;
-        self.apply_enval_exchange(&context);
+        self.exchange_enval_with(&stencil);
 
         let cell = self.cells.at_slot_mut(slot);
         let area = cell.area(cell_body.body_density);
@@ -237,17 +241,18 @@ impl World {
         } else {
             self.energy_ledger.chemical_cost -= flux.chemical_energy_delta;
         }
-        self.energy_ledger.enval_harvest += flux.enval_energy;
-        self.energy_ledger.pump_cost += flux.pump_cost;
+        if flux.enval_energy >= 0.0 {
+            self.energy_ledger.enval_harvest += flux.enval_energy;
+        } else {
+            self.energy_ledger.enval_cost -= flux.enval_energy;
+        }
         self.energy_ledger.assembly_cost += flux.assembly_cost;
-        self.pending_enval_uptake += f64::from(flux.enval_input);
-        self.pending_enval_emission += f64::from(flux.enval_output);
+        self.enval_reach
+            .exchange(terms.enval_side, flux.enval_taken);
 
         self.operation_counters.reactions_succeeded += 1;
         self.reaction_counters.successes += 1;
         self.reaction_counters.energy_delta += flux.energy_delta;
-        self.reaction_counters.enval_input += f64::from(flux.enval_input);
-        self.reaction_counters.enval_output += f64::from(flux.enval_output);
         self.reaction_counters.executed_metabolic_flux += f64::from(flux.executed_extent_f32());
         self.reaction_counters.secretion_flux += secreted_total;
 
@@ -272,8 +277,6 @@ impl World {
                 delta_cell_energy: outcome.energy_delta,
                 raw_chemical_energy: outcome.raw_chemical_energy,
                 enval_energy: outcome.enval_energy,
-                enval_input: outcome.enval_input,
-                enval_output: outcome.enval_output,
                 local_enval: context.flux_cell.local_enval,
                 enval_optimum: enzyme.enval_optimum,
             });
@@ -352,10 +355,13 @@ impl World {
         let Some(flux) = bio::compute_extent(
             terms,
             enzyme,
-            &pool,
+            ReactantPool {
+                elements: &pool,
+                extent: 1.0,
+                enval: self.enval_reach.pool(terms.enval_side),
+            },
             energy_before,
             capacity_fraction,
-            1.0,
             &context.flux_cell,
         ) else {
             self.reaction_counters.no_substrate += 1;
@@ -416,10 +422,13 @@ impl World {
         let Some(flux) = bio::compute_extent(
             terms,
             enzyme,
-            &target_cell.boundary,
+            ReactantPool {
+                elements: &target_cell.boundary,
+                extent: f64::from(perimeter),
+                enval: self.enval_reach.pool(terms.enval_side),
+            },
             energy_before,
             capacity_fraction,
-            f64::from(perimeter),
             &context.flux_cell,
         ) else {
             self.reaction_counters.no_substrate += 1;
@@ -524,21 +533,6 @@ impl World {
             self.operation_counters.element_uptake_events += 1;
         }
         (inward, outward)
-    }
-
-    pub(super) fn apply_enval_exchange(&mut self, context: &CellReactionContext) {
-        let uptake = std::mem::take(&mut self.pending_enval_uptake) as f32;
-        let emission = std::mem::take(&mut self.pending_enval_emission) as f32;
-        if uptake != 0.0
-            && let Ok(applied) = self.adjust_enval_with(&context.stencil, -uptake)
-        {
-            self.enval_ledger.cell_uptake += applied;
-        }
-        if emission != 0.0
-            && let Ok(applied) = self.adjust_enval_with(&context.stencil, emission)
-        {
-            self.enval_ledger.cell_emission += applied;
-        }
     }
 
     pub(super) fn fission_cell(&mut self, cell_id: CellId) {

@@ -52,6 +52,8 @@ pub struct Census {
     pub exposed_cell_fraction: f64,
 
     pub reaction_kinds: Vec<ReactionKind>,
+    pub effective_reaction_types: f64,
+    pub enval_producer_fraction: f64,
 
     pub field_mean_per_tile: [f64; ELEMENT_COUNT],
     pub in_cells: [f64; ELEMENT_COUNT],

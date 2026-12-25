@@ -20,7 +20,7 @@ const LINEAGE_LIST_REFRESH_INTERVAL_MS = 5000;
 const DETAIL_KINDS = Object.freeze(["cell", "lineage", "lineageList"]);
 const CELL_FLUX_LIMIT = 24;
 const LINEAGE_LIST_LIMIT = 32;
-const GENOME_PATCH_SCHEMA = "microcosm.genome_patch.v7";
+const GENOME_PATCH_SCHEMA = "microcosm.genome_patch.v8";
 const INTEGER_ENZYME_FIELDS = new Set();
 
 const ANALYSIS_SAMPLE_TICKS = 100;
@@ -613,7 +613,7 @@ export class MicrocosmGUI {
             ["Recharge energy", stats.recharge_energy],
             ["Renewable coverage", stats.renewable_coverage],
             ["Chemical cost", stats.energy_chemical_cost],
-            ["Pump cost", stats.energy_pump_cost],
+            ["Enval cost", stats.energy_enval_cost],
             ["Assembly cost", stats.energy_assembly_cost],
             ["Maintenance + upkeep", stats.energy_maintenance]
         ];
@@ -929,7 +929,7 @@ export class MicrocosmGUI {
             { label: "Extent", value: (record) => `${displayValue(record.executed_extent)} / ${displayValue(record.requested_extent)}` },
             { label: "Secreted", value: (record) => elementCountsText(record.secreted_elements) },
             { label: "ΔE", value: (record) => record.delta_cell_energy ?? "—" },
-            { label: "Enval in/out", value: (record) => `${displayValue(record.enval_input)} / ${displayValue(record.enval_output)}` },
+            { label: "Enval energy", value: (record) => record.enval_energy ?? "—" },
             { label: "Enval optimum", value: (record) => record.enval_optimum ?? "—" }
         ], records, "No successful metabolic flux recorded yet for this cell.");
         this.elements.fluxInspector.innerHTML = summary + table;
